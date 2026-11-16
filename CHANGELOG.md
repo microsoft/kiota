@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fixed nullable enum collections using `anyOf` or `oneOf` with a null-only `enum: [null]` branch generating primitive string collections instead of nullable enum collections.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 
 ## [1.39.0] - 2026-11-17
