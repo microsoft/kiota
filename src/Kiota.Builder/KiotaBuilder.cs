@@ -2007,7 +2007,7 @@ public partial class KiotaBuilder
             unionEntries.Count(IsNullOnlySchema) == 1 &&
             unionEntries.First(static x => !IsNullOnlySchema(x)) is { } nonNullSchema &&
             !(isCollectionItem && nonNullSchema.IsArray()))
-            return CreateModelDeclarations(currentNode, nonNullSchema, operation, codeNamespace, suffixForInlineSchema, typeNameForInlineSchema: typeName, isRequestBody: isRequestBody);
+            return CreateModelDeclarations(currentNode, nonNullSchema, operation, codeNamespace, suffixForInlineSchema, typeNameForInlineSchema: typeName, isRequestBody: isRequestBody, isCollectionItem: isCollectionItem);
         var (unionType, schemas) = (schema.IsExclusiveUnion(), schema.IsInclusiveUnion()) switch
         {
             (true, false) => (new CodeUnionType
