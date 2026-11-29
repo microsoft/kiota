@@ -1722,13 +1722,17 @@ public partial class KiotaBuilder
             return false;
 
         static bool IsBinaryFile(IOpenApiSchema property) =>
+            !property.IsEnum() &&
             (property.Type is JsonSchemaType.String or (JsonSchemaType.String | JsonSchemaType.Null)) &&
             string.Equals(property.Format, "binary", StringComparison.OrdinalIgnoreCase);
 
         static bool IsBinaryFileCollection(IOpenApiSchema property) =>
+            !property.IsEnum() &&
             (property.Type is JsonSchemaType.Array or (JsonSchemaType.Array | JsonSchemaType.Null)) &&
-            (property.Items?.Type is JsonSchemaType.String or (JsonSchemaType.String | JsonSchemaType.Null)) &&
-            string.Equals(property.Items?.Format, "binary", StringComparison.OrdinalIgnoreCase);
+            property.Items is { } items &&
+            !items.IsEnum() &&
+            (items.Type is JsonSchemaType.String or (JsonSchemaType.String | JsonSchemaType.Null)) &&
+            string.Equals(items.Format, "binary", StringComparison.OrdinalIgnoreCase);
 
         // Binary property defaults cannot be emitted as byte-array initializers, including on read-only properties.
         if (properties.Any(property => property.Default is not null &&

@@ -465,4 +465,68 @@ public sealed partial class KiotaBuilderTests
         var body = Assert.Single(executor.Parameters, x => x.Kind == CodeParameterKind.RequestBody);
         Assert.Equal("MultipartBody", body.Type.Name);
     }
+
+    [Theory]
+    [InlineData("""{"resume":{"type":"string","format":"binary","enum":["seed"]},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"resume":{"type":["string","null"],"format":"binary","enum":["seed"]},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"resume":{"$ref":"#/components/schemas/BinarySeed"},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"taggedFiles":{"type":"array","items":{"type":"string","format":"binary","enum":["seed"]}},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"resume":{"type":"string","format":"binary"},"files":{"type":"array","items":{"type":"string","format":"binary","enum":["seed"]}}}""")]
+    [InlineData("""{"resume":{"type":"string","format":"binary"},"files":{"type":"array","items":{"$ref":"#/components/schemas/BinarySeed"}}}""")]
+    public async Task KeepsMultipartBodyFallbackForBinaryEnumSchemasAsync(string propertiesJson)
+    {
+        var description = """
+        {
+          "openapi": "3.1.0",
+          "info": { "title": "Multipart enum API", "version": "1.0.0" },
+          "paths": {
+            "/forms": {
+              "post": {
+                "requestBody": {
+                  "content": {
+                    "multipart/form-data": {
+                      "schema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": PROPERTIES_JSON
+                      }
+                    }
+                  }
+                },
+                "responses": { "204": { "description": "No Content" } }
+              }
+            }
+          },
+          "components": {
+            "schemas": {
+              "BinarySeed": {
+                "type": "string",
+                "format": "binary",
+                "enum": ["seed"]
+              }
+            }
+          }
+        }
+        """.Replace("PROPERTIES_JSON", propertiesJson);
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var config = new GenerationConfiguration { Language = GenerationLanguage.CSharp };
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, config, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        await builder.ApplyLanguageRefinementAsync(config, model, TestContext.Current.CancellationToken);
+        var requestBuilder = model.FindChildByName<CodeClass>("FormsRequestBuilder");
+        Assert.NotNull(requestBuilder);
+        var generator = Assert.Single(requestBuilder.Methods, x => x.Kind == CodeMethodKind.RequestGenerator);
+        var body = Assert.Single(generator.Parameters, x => x.Kind == CodeParameterKind.RequestBody);
+
+        using var output = new StringWriter();
+        var writer = LanguageWriter.GetLanguageWriter(GenerationLanguage.CSharp, "./", config.ClientNamespaceName);
+        writer.SetTextWriter(output);
+        writer.Write(generator);
+        var result = output.ToString();
+        Assert.Equal("MultipartBody", body.Type.Name);
+        Assert.Contains("SetContentFromParsable(RequestAdapter, \"multipart/form-data\", body)", result);
+        Assert.DoesNotContain("new MultipartBody", result);
+    }
 }
