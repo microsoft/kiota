@@ -447,10 +447,7 @@ public partial class KiotaBuilder
                 stringBuilder.Append(operation.Key.ToString().ToLowerInvariant());
                 operation.Value.OperationId = stringBuilder.ToString();
             }
-            else
-            {
-                operation.Value.OperationId = PluginOperationIdCleanupRegex().Replace(operation.Value.OperationId, "_");//replace non-alphanumeric characters with _
-            }
+            operation.Value.OperationId = PluginOperationIdCleanupRegex().Replace(operation.Value.OperationId, "_");//replace non-alphanumeric characters with _
         }
     }
     internal void FilterPathsByPatterns(OpenApiDocument doc)
