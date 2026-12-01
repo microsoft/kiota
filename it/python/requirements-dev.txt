@@ -34,7 +34,7 @@ mypy==2.4.1
 
 mypy-extensions==1.2.0 ; python_version >= '3.5'
 
-packaging==26.3 ; python_version >= '3.7'
+packaging==26.4 ; python_version >= '3.7'
 
 platformdirs==4.12.4 ; python_version >= '3.7'
 
