@@ -1,14 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.OpenApiExtensions;
 using Kiota.Builder.Plugins;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.OpenApi;
+using Microsoft.OpenApi.Reader;
 using Xunit;
 
 namespace Kiota.Builder.Tests.Plugins;
@@ -77,6 +80,104 @@ public sealed class PluginAdaptiveCardSecurityTests : IDisposable
         Assert.Single(Directory.GetFiles(configuration.OutputPath, "*.json", SearchOption.AllDirectories),
             file => file == cardPath);
         Assert.Equal(5, Directory.GetFiles(workingDirectory, "*", SearchOption.AllDirectories).Length);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task DisambiguatesDerivedOperationIdsAcrossPluginOutputsAsync(bool reversePaths, bool reserveBaseId)
+    {
+        var expectedIds = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["/widgets-archived"] = reserveBaseId ? "widgets_archived_get_3" : "widgets_archived_get",
+            ["/widgets_archived"] = reserveBaseId ? "widgets_archived_get_4" : "widgets_archived_get_3",
+            ["/reserved-suffix"] = "Widgets_Archived_Get_2",
+        };
+        var suppliedIds = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["/reserved-suffix"] = "Widgets.Archived.Get.2",
+        };
+        if (reserveBaseId)
+        {
+            expectedIds.Add("/reserved-base", "Widgets_Archived_Get");
+            suppliedIds.Add("/reserved-base", "Widgets.Archived.Get");
+        }
+        var paths = reversePaths ? expectedIds.Keys.Reverse() : expectedIds.Keys.AsEnumerable();
+        var responses = new Dictionary<string, object>
+        {
+            ["200"] = new
+            {
+                description = "test",
+                content = new Dictionary<string, object> { ["application/json"] = new { schema = new { type = "object" } } },
+            },
+        };
+        var description = JsonSerializer.Serialize(new
+        {
+            openapi = "3.0.0",
+            info = new { title = "test", version = "1.0" },
+            servers = new[] { new { url = "https://localhost/" } },
+            paths = paths.ToDictionary(static path => path,
+                path => new { get = new { operationId = suppliedIds.GetValueOrDefault(path), summary = path, responses } },
+                StringComparer.Ordinal),
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
+        Directory.CreateDirectory(workingDirectory);
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var configuration = CreateConfiguration();
+        configuration.OpenAPIFilePath = Path.Combine(workingDirectory, "description.json");
+        configuration.NoWorkspace = true;
+        await File.WriteAllTextAsync(configuration.OpenAPIFilePath, description, cancellationToken);
+        using var httpClient = new HttpClient();
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, configuration, httpClient, useKiotaConfig: true);
+
+        Assert.True(await builder.GeneratePluginAsync(cancellationToken));
+
+        using var outputDescription = File.OpenRead(Path.Combine(configuration.OutputPath, "client-openapi.yml"));
+        var settings = new OpenApiReaderSettings();
+        settings.AddYamlReader();
+        var output = await OpenApiDocument.LoadAsync(outputDescription, "yaml", settings, cancellationToken: cancellationToken);
+        Assert.Empty(output.Diagnostic.Errors);
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(configuration.OutputPath, "client-apiplugin.json"), cancellationToken));
+        var functions = manifest.RootElement.GetProperty("functions").EnumerateArray().ToDictionary(
+            static function => function.GetProperty("name").GetString()!, StringComparer.Ordinal);
+        var runtime = Assert.Single(manifest.RootElement.GetProperty("runtimes").EnumerateArray());
+        var runtimeIds = runtime.GetProperty("run_for_functions").EnumerateArray().Select(static id => id.GetString()).ToArray();
+        var cards = Directory.GetFiles(Path.Combine(configuration.OutputPath, "adaptiveCards"), "*.json");
+        Assert.Equal(expectedIds.Count, functions.Count);
+        Assert.Equal(expectedIds.Count, runtimeIds.Length);
+        Assert.Equal(expectedIds.Count, cards.Length);
+        foreach (var (path, id) in expectedIds)
+        {
+            Assert.Equal(id, output.Document!.Paths[path].Operations![HttpMethod.Get].OperationId);
+            Assert.Contains(id, runtimeIds);
+            var function = functions[id];
+            Assert.Equal(path, function.GetProperty("description").GetString());
+            var reference = function.GetProperty("capabilities").GetProperty("response_semantics").GetProperty("static_template").GetProperty("file").GetString();
+            Assert.Equal($"./adaptiveCards/{id}.json", reference);
+            Assert.Contains(Path.Combine(configuration.OutputPath, "adaptiveCards", $"{id}.json"), cards);
+        }
+    }
+
+    [Theory]
+    [InlineData("Widgets.Archived", "Widgets_Archived")]
+    [InlineData("Widgets_Archived", "widgets_archived")]
+    public void ReportsBothOperationsWhenSuppliedIdsConflict(string firstId, string secondId)
+    {
+        var document = new OpenApiDocument
+        {
+            Paths = new OpenApiPaths
+            {
+                ["/first"] = new OpenApiPathItem { Operations = new() { [HttpMethod.Get] = new OpenApiOperation { OperationId = firstId } } },
+                ["/second"] = new OpenApiPathItem { Operations = new() { [HttpMethod.Post] = new OpenApiOperation { OperationId = secondId } } },
+            },
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => KiotaBuilder.CleanupOperationIdForPlugins(document));
+
+        Assert.Contains($"'{firstId}' (GET /first)", error.Message);
+        Assert.Contains($"'{secondId}' (POST /second)", error.Message);
+        Assert.Contains("Specify distinct operation IDs", error.Message);
     }
 
     [Theory]
