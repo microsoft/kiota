@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using kiota.Extension;
 using kiota.Telemetry;
+using Kiota.Builder.Caching;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -44,8 +45,8 @@ internal class KiotaGitHubLogoutCommandHandler : BaseKiotaCommandHandler
             try
             {
                 var deviceCodeAuthProvider = GetGitHubDeviceStorageService(logger);
-                var deleted = await DeleteTokensAsync(deviceCodeAuthProvider.TokenStorageService.Value,
-                    GetGitHubPatStorageService(logger), cancellationToken).ConfigureAwait(false);
+                var deleted = await LogoutAsync(deviceCodeAuthProvider.TokenStorageService.Value,
+                    GetGitHubPatStorageService(logger), DocumentCachingProvider.DeleteCache, cancellationToken).ConfigureAwait(false);
                 if (deleted)
                     DisplaySuccess("Logged out successfully.");
                 else
@@ -70,6 +71,14 @@ internal class KiotaGitHubLogoutCommandHandler : BaseKiotaCommandHandler
                 if (stopwatch is not null) meterRuntime?.Record(stopwatch.Elapsed.TotalSeconds, tl);
             }
         }
+    }
+
+    internal static async Task<bool> LogoutAsync(ITokenStorageService deviceStorage, ITokenStorageService patStorage,
+        Func<CancellationToken, bool> deleteCache, CancellationToken cancellationToken)
+    {
+        var cacheDeletion = Task.Run(() => deleteCache(cancellationToken), cancellationToken);
+        var results = await Task.WhenAll(DeleteTokensAsync(deviceStorage, patStorage, cancellationToken), cacheDeletion).ConfigureAwait(false);
+        return results.Any(static deleted => deleted);
     }
 
     internal static async Task<bool> DeleteTokensAsync(ITokenStorageService deviceStorage, ITokenStorageService patStorage, CancellationToken cancellationToken)

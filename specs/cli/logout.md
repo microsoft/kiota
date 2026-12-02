@@ -4,6 +4,18 @@
 
 Use kiota logout to logout from a private repository containing API descriptions.
 
+GitHub logout removes Kiota's local device-flow and personal-access-token credentials
+and clears the temporary HTTP response cache, including downloaded API descriptions,
+manifests and search indexes. Public cached responses are also cleared.
+Workspace description copies, configuration backups, explicitly downloaded files and
+generated source are preserved. Logout does not revoke tokens at GitHub or sign out
+browser sessions or other devices.
+
+Cleanup failures are reported rather than treated as a successful logout. Close
+other Kiota processes before logging out: active operations can hold cache files open
+or populate the cache again. Cache cleanup refuses unsafe directory ownership,
+permissions, symbolic links and junctions rather than following them.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |

@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AsyncKeyedLock;
+using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
 
 namespace Kiota.Builder.Caching;
@@ -19,13 +20,61 @@ public partial class DocumentCachingProvider
     }
     private readonly HttpClient HttpClient;
     private readonly ILogger Logger;
+    private readonly string temporaryDirectory;
     public TimeSpan Duration { get; set; } = TimeSpan.FromHours(1);
-    public DocumentCachingProvider(HttpClient client, ILogger logger)
+    public DocumentCachingProvider(HttpClient client, ILogger logger) : this(client, logger, Path.GetTempPath())
+    {
+    }
+    internal DocumentCachingProvider(HttpClient client, ILogger logger, string temporaryDirectory)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentException.ThrowIfNullOrEmpty(temporaryDirectory);
         HttpClient = client;
         Logger = logger;
+        this.temporaryDirectory = temporaryDirectory;
+    }
+    private static string GetCacheDirectory(string temporaryDirectory) => Path.Combine(temporaryDirectory, Constants.TempDirectoryName, "cache");
+
+    public static bool DeleteCache(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return DeleteCache(Path.GetTempPath(), cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Could not clear the temporary HTTP response cache: {ex.Message}", ex);
+        }
+    }
+
+    internal static bool DeleteCache(string temporaryDirectory, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var kiotaDirectory = Path.Combine(temporaryDirectory, Constants.TempDirectoryName);
+        // A system temp directory can be shared. Refuse unsafe ownership, permissions and links.
+        if (!TokenCacheSecurity.EnsureDirectory(kiotaDirectory, false, false))
+            return false;
+        return DeleteDirectory(GetCacheDirectory(temporaryDirectory));
+
+        bool DeleteDirectory(string path)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TokenCacheSecurity.EnsureDirectory(path, false, false))
+                return false;
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot clear the HTTP response cache because it contains a symbolic link or junction.");
+                if (entry is DirectoryInfo)
+                    DeleteDirectory(entry.FullName);
+                else
+                    File.Delete(entry.FullName);
+            }
+            Directory.Delete(path);
+            return true;
+        }
     }
     public Task<Stream> GetDocumentAsync(Uri documentUri, string intermediateFolderName, string fileName, string? accept = null, CancellationToken cancellationToken = default)
     {
@@ -37,7 +86,7 @@ public partial class DocumentCachingProvider
     private async Task<Stream> GetDocumentInternalAsync(Uri documentUri, string intermediateFolderName, string fileName, bool couldNotDelete, string? accept, CancellationToken token)
     {
         var hashedUrl = Convert.ToHexString((HashAlgorithm.Value ?? throw new InvalidOperationException("unable to get hash algorithm")).ComputeHash(Encoding.UTF8.GetBytes(documentUri.ToString()))).Replace("-", string.Empty, StringComparison.OrdinalIgnoreCase);
-        var target = Path.Combine(Path.GetTempPath(), Constants.TempDirectoryName, "cache", intermediateFolderName, hashedUrl, fileName);
+        var target = Path.Combine(GetCacheDirectory(temporaryDirectory), intermediateFolderName, hashedUrl, fileName);
         using (await _locks.LockAsync(target, token).ConfigureAwait(false))
         {// if multiple clients are being updated for the same description, we'll have concurrent download of the file without the lock
             if (!File.Exists(target) || couldNotDelete)
