@@ -154,7 +154,7 @@ public partial class DocumentCachingProvider
                 {
                     File.Delete(target);
                 }
-                catch (IOException ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     couldNotDelete = true;
                     LogCouldNotDeleteCache(target, ex.Message);
@@ -203,7 +203,14 @@ public partial class DocumentCachingProvider
                     TokenCacheSecurity.ValidateFile(temporaryPath);
                     token.ThrowIfCancellationRequested();
                     ValidateExistingCacheFile(target);
-                    File.Move(temporaryPath, target, true);
+                    try
+                    {
+                        File.Move(temporaryPath, target, true);
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        LogCouldNotWriteCache(target, ex.Message);
+                    }
                 }
                 finally
                 {

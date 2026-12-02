@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
@@ -316,6 +317,111 @@ public sealed class DocumentCachingProviderTests : IDisposable
         Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
         Assert.Single(Directory.GetFiles(Path.GetDirectoryName(target)!));
         TokenCacheSecurity.ValidateFile(target);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturnsDownloadedContentWhenCachedStreamPreventsReplacementAsync(bool clearCache)
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Skip("Windows readers without delete sharing prevent cache replacement.");
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        await File.WriteAllTextAsync(target, "cached payload", TestContext.Current.CancellationToken);
+        await using var heldStream = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
+        provider.ClearCache = clearCache;
+        if (!clearCache)
+            provider.Duration = TimeSpan.FromSeconds(-1);
+
+        await using var downloaded = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
+        using var reader = new StreamReader(downloaded);
+        Assert.Equal(ResponsePayload, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        using var heldReader = new StreamReader(heldStream);
+        Assert.Equal("cached payload", await heldReader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("cached payload", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        Assert.Equal([target], Directory.GetFiles(Path.GetDirectoryName(target)!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AllowsReadOnlyMacAclForLegacyCacheButNotCredentialsAsync(bool clearCache)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("Darwin extended ACL compatibility.");
+            return;
+        }
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        await File.WriteAllTextAsync(target, "cached payload", TestContext.Current.CancellationToken);
+        await AddMacAclAsync(target, "read,readattr,readextattr,readsecurity");
+
+        TokenCacheSecurity.ValidateFile(target, privateFile: false);
+        Assert.Throws<IOException>(() => TokenCacheSecurity.ValidateFile(target));
+        Assert.Throws<IOException>(() =>
+        {
+            using var stream = TokenCacheSecurity.OpenRead(target);
+        });
+        await using (var cached = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken))
+        using (var reader = new StreamReader(cached))
+            Assert.Equal("cached payload", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+
+        provider.ClearCache = clearCache;
+        if (!clearCache)
+            provider.Duration = TimeSpan.FromSeconds(-1);
+        await using var refreshed = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        TokenCacheSecurity.ValidateFile(target);
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("append")]
+    [InlineData("delete")]
+    [InlineData("writeattr")]
+    [InlineData("writeextattr")]
+    [InlineData("writesecurity")]
+    [InlineData("chown")]
+    [InlineData("read,write")]
+    public async Task RejectsMacAclMutationGrantsOnHttpCacheAsync(string permissions)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("Darwin extended ACL write protection.");
+            return;
+        }
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        await AddMacAclAsync(target, permissions);
+
+        Assert.Throws<IOException>(() => TokenCacheSecurity.ValidateFile(target, privateFile: false));
+        Assert.Throws<IOException>(() =>
+        {
+            using var stream = TokenCacheSecurity.OpenRead(target, privateFile: false);
+        });
+        await Assert.ThrowsAsync<IOException>(() => provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static async Task AddMacAclAsync(string target, string permissions)
+    {
+        var startInfo = new ProcessStartInfo("chmod") { UseShellExecute = false };
+        startInfo.ArgumentList.Add("+a");
+        startInfo.ArgumentList.Add($"everyone allow {permissions}");
+        startInfo.ArgumentList.Add(target);
+        using var process = Process.Start(startInfo);
+        Assert.NotNull(process);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, process.ExitCode);
+        Assert.Equal(TokenCacheSecurity.FileMode, File.GetUnixFileMode(target));
     }
 
     [Theory]

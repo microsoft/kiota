@@ -71,7 +71,7 @@ internal static class TokenCacheSecurity
         if (OperatingSystem.IsWindows())
             ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
         else
-            ValidateUnix(GetUnixStatus(path), false, privateFile);
+            ValidateUnix(GetUnixStatus(path, privateFile), false, privateFile);
     }
 
     internal static FileStream CreateFile(string path)
@@ -123,7 +123,7 @@ internal static class TokenCacheSecurity
         var handle = new SafeFileHandle((IntPtr)descriptor, true);
         try
         {
-            ValidateUnix(GetUnixStatus(handle), false, privateFile);
+            ValidateUnix(GetUnixStatus(handle, privateFile), false, privateFile);
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -188,7 +188,7 @@ internal static class TokenCacheSecurity
 
     private readonly record struct UnixStatus(uint UserId, int Mode, uint LinkCount);
 
-    private static UnixStatus GetUnixStatus(string path)
+    private static UnixStatus GetUnixStatus(string path, bool privateEntry = true)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(-100, path, 0x100);
@@ -198,13 +198,13 @@ internal static class TokenCacheSecurity
                 MacLStat64(path, out var status) : MacLStat(path, out status);
             if (result != 0)
                 throw new IOException("Unable to validate credential cache ownership.", new Win32Exception(Marshal.GetLastPInvokeError()));
-            ValidateMacAcl(MacGetAcl(path, 0x100));
+            ValidateMacAcl(MacGetAcl(path, 0x100), privateEntry);
             return new(status.UserId, status.Mode, status.LinkCount);
         }
         throw new PlatformNotSupportedException();
     }
 
-    private static UnixStatus GetUnixStatus(SafeFileHandle handle)
+    private static UnixStatus GetUnixStatus(SafeFileHandle handle, bool privateEntry = true)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(handle.DangerousGetHandle().ToInt32(), string.Empty, 0x1000);
@@ -212,11 +212,11 @@ internal static class TokenCacheSecurity
             MacFStat64(handle, out var status) : MacFStat(handle, out status);
         if (result != 0)
             throw new IOException("Unable to validate the opened credential cache.", new Win32Exception(Marshal.GetLastPInvokeError()));
-        ValidateMacAcl(MacGetFdAcl(handle, 0x100));
+        ValidateMacAcl(MacGetFdAcl(handle, 0x100), privateEntry);
         return new(status.UserId, status.Mode, status.LinkCount);
     }
 
-    private static void ValidateMacAcl(IntPtr acl)
+    private static void ValidateMacAcl(IntPtr acl, bool privateEntry)
     {
         if (acl == IntPtr.Zero)
         {
@@ -232,9 +232,16 @@ internal static class TokenCacheSecurity
             while ((result = MacGetAclEntry(acl, entryId, out var entry)) == 0)
             {
                 entryId = -1;
-                // Darwin ACL grants can override owner-only POSIX modes. Fail closed on any additional grant.
-                if (MacGetAclTag(entry, out var tag) != 0 || tag == 1)
+                if (MacGetAclTag(entry, out var tag) != 0 || tag is not (1 or 2))
                     throw UnsafeStorage();
+                if (tag == 1)
+                {
+                    // HTTP caches permit read-only grants; credentials reject every additional grant.
+                    const ulong readOnlyPermissions = (1UL << 1) | (1UL << 7) | (1UL << 9) | (1UL << 11) | (1UL << 20);
+                    if (privateEntry || MacGetAclPermissions(entry, out var permissions) != 0 ||
+                        (permissions & ~readOnlyPermissions) != 0)
+                        throw UnsafeStorage();
+                }
             }
             if (result != -1 || Marshal.GetLastPInvokeError() != 22)
                 throw new IOException("Unable to enumerate credential cache access controls.");
@@ -319,6 +326,10 @@ internal static class TokenCacheSecurity
     [DllImport("libc", EntryPoint = "acl_get_tag_type", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int MacGetAclTag(IntPtr entry, out int tag);
+
+    [DllImport("libc", EntryPoint = "acl_get_permset_mask_np", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MacGetAclPermissions(IntPtr entry, out ulong permissions);
 
     [DllImport("libc", EntryPoint = "acl_free")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
