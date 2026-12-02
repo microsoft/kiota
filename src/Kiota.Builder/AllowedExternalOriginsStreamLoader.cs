@@ -57,7 +57,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         if (!(localPath is null ? IsAllowedUri(targetUri) : IsAllowedLocalPath(localPath)))
             throw new InvalidOperationException($"The external reference {targetUri} is not allowed. Add it to --allowed-external-origins to load it.");
         if (localPath is not null)
-            return Task.FromResult<Stream>(File.OpenRead(localPath));
+            return Task.FromResult<Stream>(OpenAllowedLocalFile(localPath, targetUri));
         if (IsHttpUri(targetUri) && (uri.IsAbsoluteUri || baseUrl is null || !OpenApiConstants.BaseRegistryUri.Equals(baseUrl.AbsoluteUri, StringComparison.Ordinal)))
             return LoadFromHttpAsync(targetUri, cancellationToken);
         return base.LoadAsync(baseUrl!, uri, cancellationToken);
@@ -153,7 +153,42 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
     {
         return allowedExternalOrigins.Any(allowedOrigin =>
             allowedOrigin.Equals("*", StringComparison.Ordinal) ||
-            Matches(NormalizeAllowedPath(allowedOrigin), localPath));
+            Matches(NormalizeAllowedPath(allowedOrigin), localPath, OperatingSystem.IsWindows()));
+    }
+
+    private FileStream OpenAllowedLocalFile(string localPath, Uri targetUri)
+    {
+        if (allowedExternalOrigins.Contains("*"))
+            return File.OpenRead(localPath);
+        // Pin the allowed directory targets before opening a path whose links may change.
+        var allowedPaths = allowedExternalOrigins.Select(ResolveAllowedPath).ToArray();
+        var stream = File.OpenRead(localPath);
+        try
+        {
+            // Validate the opened handle before exposing any bytes, including when a link changed during opening.
+            var openedPath = FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle);
+            var isAllowed = allowedPaths.Any(pattern => Matches(pattern, openedPath, OperatingSystem.IsWindows()));
+            if (!isAllowed)
+                throw new InvalidOperationException($"The external reference {targetUri} resolves to a file that is not allowed. Add its target to --allowed-external-origins to load it.");
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static string ResolveAllowedPath(string allowedOrigin)
+    {
+        var pattern = NormalizeAllowedPath(allowedOrigin);
+        if (!Path.IsPathRooted(pattern))
+            return pattern;
+        var wildcardIndex = pattern.IndexOf('*', StringComparison.Ordinal);
+        // Only resolve the fixed directory prefix: resolving a complete entry would authorize a replaced file link.
+        var directoryEnd = pattern.LastIndexOf(Path.DirectorySeparatorChar, wildcardIndex < 0 ? pattern.Length - 1 : wildcardIndex);
+        var directory = pattern[..(directoryEnd + 1)];
+        return Path.Join(FileSystemPathExtensions.ResolveFinalPath(directory), pattern[(directoryEnd + 1)..]);
     }
 
     private bool IsAllowedUri(Uri targetUri)
@@ -286,11 +321,11 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         return $"^{Regex.Escape(authority).Replace("\\*", AuthorityWildcardExpression, StringComparison.Ordinal)}{Regex.Escape(remainder).Replace("\\*", ".*", StringComparison.Ordinal)}$";
     }
 
-    private static bool Matches(string pattern, string candidate)
+    private static bool Matches(string pattern, string candidate, bool ignoreCase = true)
     {
         return pattern.Contains('*', StringComparison.Ordinal) ?
-            Regex.IsMatch(candidate, $"^{Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal)}$", RegexOptions.IgnoreCase, RegexTimeout) :
-            pattern.Equals(candidate, StringComparison.OrdinalIgnoreCase);
+            Regex.IsMatch(candidate, $"^{Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal)}$", ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None, RegexTimeout) :
+            pattern.Equals(candidate, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     private static string NormalizeAllowedPath(string allowedOrigin)
