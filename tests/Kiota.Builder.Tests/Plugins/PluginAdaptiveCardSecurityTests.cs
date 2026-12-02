@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -116,7 +116,11 @@ public sealed class PluginAdaptiveCardSecurityTests : IDisposable
         var description = JsonSerializer.Serialize(new
         {
             openapi = "3.0.0",
-            info = new { title = "test", version = "1.0" },
+            info = new
+            {
+                title = "test",
+                version = "1.0"
+            },
             servers = new[] { new { url = "https://localhost/" } },
             paths = paths.ToDictionary(static path => path,
                 path => new { get = new { operationId = suppliedIds.GetValueOrDefault(path), summary = path, responses } },
