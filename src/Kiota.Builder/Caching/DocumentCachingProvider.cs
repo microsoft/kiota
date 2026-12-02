@@ -30,9 +30,11 @@ public partial class DocumentCachingProvider
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentException.ThrowIfNullOrEmpty(temporaryDirectory);
+        if (!Path.IsPathFullyQualified(temporaryDirectory))
+            throw new ArgumentException("The cache temporary directory must be fully qualified.", nameof(temporaryDirectory));
         HttpClient = client;
         Logger = logger;
-        this.temporaryDirectory = temporaryDirectory;
+        this.temporaryDirectory = Path.GetFullPath(temporaryDirectory);
     }
     private static string GetCacheDirectory(string temporaryDirectory) => Path.Combine(temporaryDirectory, Constants.TempDirectoryName, "cache");
 
@@ -79,24 +81,71 @@ public partial class DocumentCachingProvider
     public Task<Stream> GetDocumentAsync(Uri documentUri, string intermediateFolderName, string fileName, string? accept = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        ArgumentException.ThrowIfNullOrEmpty(intermediateFolderName);
-        ArgumentException.ThrowIfNullOrEmpty(fileName);
+        ValidatePathComponent(intermediateFolderName, nameof(intermediateFolderName));
+        ValidatePathComponent(fileName, nameof(fileName));
         return GetDocumentInternalAsync(documentUri, intermediateFolderName, fileName, false, accept, cancellationToken);
     }
+    private static void ValidatePathComponent(string value, string parameterName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value, parameterName);
+        var deviceName = value.Split('.')[0].TrimEnd(' ');
+        var reserved = deviceName.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
+            deviceName.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
+            deviceName.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
+            deviceName.Equals("NUL", StringComparison.OrdinalIgnoreCase) ||
+            deviceName.Length == 4 &&
+            (deviceName.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || deviceName.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
+            (deviceName[3] is >= '1' and <= '9' or '\u00B9' or '\u00B2' or '\u00B3');
+        if (string.IsNullOrWhiteSpace(value) || value is "." or ".." || Path.IsPathRooted(value) ||
+            value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            value.IndexOfAny(['/', '\\', ':', '<', '>', '"', '|', '?', '*']) >= 0 ||
+            value.EndsWith('.') || value.EndsWith(' ') || reserved)
+            throw new ArgumentException("Cache paths must use a single safe filename component.", parameterName);
+    }
+
+    private void EnsureCacheDirectories(string intermediateFolderName, string hashedUrl)
+    {
+        var current = temporaryDirectory;
+        foreach (var segment in new[] { Constants.TempDirectoryName, "cache", intermediateFolderName, hashedUrl })
+        {
+            current = Path.Combine(current, segment);
+            if (!TokenCacheSecurity.EnsureDirectory(current, false, false))
+                TokenCacheSecurity.EnsureDirectory(current, false);
+        }
+    }
+
+    private static bool ValidateExistingCacheFile(string target)
+    {
+        try
+        {
+            TokenCacheSecurity.ValidateFile(target, privateFile: false);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
     private async Task<Stream> GetDocumentInternalAsync(Uri documentUri, string intermediateFolderName, string fileName, bool couldNotDelete, string? accept, CancellationToken token)
     {
         var hashedUrl = Convert.ToHexString((HashAlgorithm.Value ?? throw new InvalidOperationException("unable to get hash algorithm")).ComputeHash(Encoding.UTF8.GetBytes(documentUri.ToString()))).Replace("-", string.Empty, StringComparison.OrdinalIgnoreCase);
-        var target = Path.Combine(GetCacheDirectory(temporaryDirectory), intermediateFolderName, hashedUrl, fileName);
+        var cacheDirectory = Path.GetFullPath(GetCacheDirectory(temporaryDirectory));
+        var target = Path.GetFullPath(Path.Combine(cacheDirectory, intermediateFolderName, hashedUrl, fileName));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!target.StartsWith(cacheDirectory + Path.DirectorySeparatorChar, comparison))
+            throw new InvalidOperationException("The document cache path resolves outside the cache directory.");
         using (await _locks.LockAsync(target, token).ConfigureAwait(false))
         {// if multiple clients are being updated for the same description, we'll have concurrent download of the file without the lock
-            if (!File.Exists(target) || couldNotDelete)
+            EnsureCacheDirectories(intermediateFolderName, hashedUrl);
+            if (!ValidateExistingCacheFile(target) || couldNotDelete)
                 return await DownloadDocumentFromSourceAsync(documentUri, target, accept, token).ConfigureAwait(false);
 
             var lastModificationDate = File.GetLastWriteTime(target);
             if (lastModificationDate.Add(Duration) > DateTime.Now && !ClearCache)
             {
                 LogCacheFileUpToDate(target, ClearCache);
-                return File.OpenRead(target);
+                return TokenCacheSecurity.OpenRead(target, privateFile: false);
             }
             else
             {
@@ -123,8 +172,6 @@ public partial class DocumentCachingProvider
     {
         LogCacheFileNotFound(target, documentUri);
         var directory = Path.GetDirectoryName(target);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-            Directory.CreateDirectory(directory);
         Stream content = Stream.Null;
         try
         {
@@ -141,12 +188,28 @@ public partial class DocumentCachingProvider
             }
             else
             {
-#pragma warning disable CA2007
-                await using var fileStream = File.Create(target);
-#pragma warning restore CA2007
-                content.Position = 0;
-                await content.CopyToAsync(fileStream, token).ConfigureAwait(false);
-                await fileStream.FlushAsync(token).ConfigureAwait(false);
+                var temporaryPath = Path.Combine(directory!, Path.GetRandomFileName());
+                var created = false;
+                try
+                {
+                    var fileStream = TokenCacheSecurity.CreateFile(temporaryPath);
+                    created = true;
+                    await using (fileStream.ConfigureAwait(false))
+                    {
+                        content.Position = 0;
+                        await content.CopyToAsync(fileStream, token).ConfigureAwait(false);
+                        await fileStream.FlushAsync(token).ConfigureAwait(false);
+                    }
+                    TokenCacheSecurity.ValidateFile(temporaryPath);
+                    token.ThrowIfCancellationRequested();
+                    ValidateExistingCacheFile(target);
+                    File.Move(temporaryPath, target, true);
+                }
+                finally
+                {
+                    if (created)
+                        File.Delete(temporaryPath);
+                }
             }
             content.Position = 0;
             return content;

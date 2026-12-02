@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - GitHub logout now clears temporary HTTP response caches as well as local credentials, preserving workspace descriptions, configuration backups and user-owned output files.
+- HTTP response caching now rejects unsafe path components and filesystem links, validates existing cache ownership/permissions, and writes new entries atomically with private permissions.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 
 ## [1.39.0] - 2026-11-17

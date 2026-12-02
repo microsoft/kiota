@@ -4,8 +4,11 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Moq.Protected;
@@ -185,18 +188,36 @@ public sealed class DocumentCachingProviderTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RejectsDirectoryLinksAndPreservesWorkspaceAsync(bool nested)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task RejectsDirectoryLinksAndPreservesWorkspaceAsync(int level)
     {
-        var link = Path.Combine(temporaryDirectory, "kiota", "cache");
-        if (nested)
-            link = Path.Combine(link, "search");
+        var link = level switch
+        {
+            0 => Path.Combine(temporaryDirectory, "kiota"),
+            1 => Path.Combine(temporaryDirectory, "kiota", "cache"),
+            _ => Path.Combine(temporaryDirectory, "kiota", "cache", "search"),
+        };
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         var workspace = Path.Combine(temporaryDirectory, "workspace");
         Directory.CreateDirectory(workspace);
         var description = Path.Combine(workspace, "openapi.yml");
         await File.WriteAllTextAsync(description, ResponsePayload, TestContext.Current.CancellationToken);
+        await CreateDirectoryLinkAsync(link, workspace);
+        try
+        {
+            Assert.Throws<IOException>(() => DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
+            Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(description, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    private static async Task CreateDirectoryLinkAsync(string link, string destination)
+    {
         if (OperatingSystem.IsWindows())
         {
             var startInfo = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -207,22 +228,223 @@ public sealed class DocumentCachingProviderTests : IDisposable
             startInfo.ArgumentList.Add("-NoProfile");
             startInfo.ArgumentList.Add("-NonInteractive");
             startInfo.ArgumentList.Add("-Command");
-            startInfo.ArgumentList.Add($"New-Item -ItemType Junction -Path '{link.Replace("'", "''", StringComparison.Ordinal)}' -Target '{workspace.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction Stop | Out-Null");
+            startInfo.ArgumentList.Add($"New-Item -ItemType Junction -Path '{link.Replace("'", "''", StringComparison.Ordinal)}' -Target '{destination.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction Stop | Out-Null");
             using var process = Process.Start(startInfo);
             Assert.NotNull(process);
             await process.WaitForExitAsync(TestContext.Current.CancellationToken);
             Assert.Equal(0, process.ExitCode);
         }
         else
-            Directory.CreateSymbolicLink(link, workspace);
+            Directory.CreateSymbolicLink(link, destination);
+    }
+
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("..\\outside")]
+    [InlineData("folder/file")]
+    [InlineData("folder\\file")]
+    [InlineData("/outside")]
+    [InlineData("C:\\outside")]
+    [InlineData("C:outside")]
+    [InlineData("\\\\server\\share")]
+    [InlineData("\\\\?\\C:\\outside")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData(" ")]
+    [InlineData("name.")]
+    [InlineData("name ")]
+    [InlineData("file.json:stream")]
+    [InlineData("CON")]
+    [InlineData("NUL.json")]
+    [InlineData("COM1.json")]
+    [InlineData("LPT\u00B2.txt")]
+    [InlineData("CON .json")]
+    public async Task RejectsUnsafeComponentsBeforeAnyIoAsync(string component)
+    {
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        using var client = new HttpClient(handler.Object);
+        var provider = new DocumentCachingProvider(client, new Mock<ILogger>().Object, temporaryDirectory);
+        var uri = new Uri("https://cache-test.invalid/description.json");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => provider.GetDocumentAsync(uri, component, "description.json", cancellationToken: TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => provider.GetDocumentAsync(uri, "generation", component, cancellationToken: TestContext.Current.CancellationToken));
+
+        handler.Protected().Verify("SendAsync", Times.Never(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+        Assert.False(Directory.Exists(temporaryDirectory));
+    }
+
+    private async Task<string> PopulateCacheAsync(DocumentCachingProvider provider)
+    {
+        await using var result = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
+        return Assert.Single(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReusesAndRefreshesDiskCacheAsync(bool clearCache)
+    {
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        await File.WriteAllTextAsync(target, "cached payload", TestContext.Current.CancellationToken);
+        if (OperatingSystem.IsWindows())
+        {
+            var file = new FileInfo(target);
+            var security = file.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.ReadData, AccessControlType.Allow));
+            file.SetAccessControl(security);
+        }
+        else
+            File.SetUnixFileMode(target, TokenCacheSecurity.FileMode | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var noNetworkHandler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        noNetworkHandler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        using var noNetworkClient = new HttpClient(noNetworkHandler.Object);
+        var readerProvider = new DocumentCachingProvider(noNetworkClient, new Mock<ILogger>().Object, temporaryDirectory);
+        await using (var cached = await readerProvider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken))
+        using (var reader = new StreamReader(cached))
+            Assert.Equal("cached payload", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+
+        provider.ClearCache = clearCache;
+        if (!clearCache)
+            provider.Duration = TimeSpan.FromSeconds(-1);
+        await using var refreshed = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(target)!));
+        TokenCacheSecurity.ValidateFile(target);
+    }
+
+    [Theory]
+    [InlineData(0, "hit")]
+    [InlineData(0, "miss")]
+    [InlineData(0, "expired")]
+    [InlineData(0, "clear")]
+    [InlineData(1, "hit")]
+    [InlineData(1, "miss")]
+    [InlineData(1, "expired")]
+    [InlineData(1, "clear")]
+    [InlineData(2, "hit")]
+    [InlineData(2, "miss")]
+    [InlineData(2, "expired")]
+    [InlineData(2, "clear")]
+    [InlineData(3, "hit")]
+    [InlineData(3, "miss")]
+    [InlineData(3, "expired")]
+    [InlineData(3, "clear")]
+    public async Task RejectsLinkedCacheAncestorsForEveryAccessModeAsync(int level, string mode)
+    {
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        var link = level switch
+        {
+            0 => Path.Combine(temporaryDirectory, "kiota"),
+            1 => Path.Combine(temporaryDirectory, "kiota", "cache"),
+            2 => Path.GetDirectoryName(Path.GetDirectoryName(target))!,
+            _ => Path.GetDirectoryName(target)!,
+        };
+        var destination = Path.Combine(temporaryDirectory, "workspace");
+        var relativeFile = Path.GetRelativePath(link, target);
+        Directory.Move(link, destination);
+        var outsideFile = Path.Combine(destination, relativeFile);
+        if (mode == "miss")
+            File.Delete(outsideFile);
+        else
+        {
+            await File.WriteAllTextAsync(outsideFile, "outside sentinel", TestContext.Current.CancellationToken);
+            if (mode == "expired")
+                File.SetLastWriteTimeUtc(outsideFile, DateTime.UtcNow.AddHours(-2));
+        }
+        provider.ClearCache = mode == "clear";
+        await CreateDirectoryLinkAsync(link, destination);
         try
         {
-            Assert.Throws<IOException>(() => DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
-            Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(description, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<IOException>(() => provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+                "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken));
+            if (mode == "miss")
+                Assert.False(File.Exists(outsideFile));
+            else
+                Assert.Equal("outside sentinel", await File.ReadAllTextAsync(outsideFile, TestContext.Current.CancellationToken));
         }
         finally
         {
             Directory.Delete(link);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectsFileLinksIncludingDanglingLinksAsync(bool dangling)
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix file symlinks; Windows directory-junction coverage exercises all cache ancestors.");
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        File.Delete(target);
+        var outsideFile = Path.Combine(temporaryDirectory, "outside.json");
+        if (!dangling)
+            await File.WriteAllTextAsync(outsideFile, "outside sentinel", TestContext.Current.CancellationToken);
+        File.CreateSymbolicLink(target, outsideFile);
+        try
+        {
+            foreach (var mode in new[] { "hit", "expired", "clear" })
+            {
+                provider.ClearCache = mode == "clear";
+                provider.Duration = mode == "expired" ? TimeSpan.FromSeconds(-1) : TimeSpan.FromHours(1);
+                await Assert.ThrowsAsync<IOException>(() => provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+                    "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken));
+            }
+            Assert.Throws<IOException>(() => DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
+            if (dangling)
+                Assert.False(File.Exists(outsideFile));
+            else
+                Assert.Equal("outside sentinel", await File.ReadAllTextAsync(outsideFile, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            File.Delete(target);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectsUntrustedWritePermissionsAsync(bool directory)
+    {
+        var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
+        var target = await PopulateCacheAsync(provider);
+        var unsafePath = directory ? Path.Combine(temporaryDirectory, "kiota") : target;
+        if (OperatingSystem.IsWindows())
+        {
+            var sid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+            if (directory)
+            {
+                var info = new DirectoryInfo(unsafePath);
+                var security = info.GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.WriteData, AccessControlType.Allow));
+                info.SetAccessControl(security);
+            }
+            else
+            {
+                var info = new FileInfo(unsafePath);
+                var security = info.GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.AppendData, AccessControlType.Allow));
+                info.SetAccessControl(security);
+            }
+        }
+        else
+            File.SetUnixFileMode(unsafePath, (directory ? TokenCacheSecurity.DirectoryMode : TokenCacheSecurity.FileMode) | UnixFileMode.OtherWrite);
+
+        await Assert.ThrowsAsync<IOException>(() => provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
+            "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+        if (directory)
+            Assert.Throws<IOException>(() => DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
+        else
+            Assert.True(DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
     }
 }

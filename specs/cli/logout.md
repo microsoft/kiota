@@ -16,6 +16,11 @@ other Kiota processes before logging out: active operations can hold cache files
 or populate the cache again. Cache cleanup refuses unsafe directory ownership,
 permissions, symbolic links and junctions rather than following them.
 
+The HTTP cache also rejects rooted/traversing path components, symbolic links and
+junctions when reading or writing responses. Cache directories and existing files
+must have trusted ownership and no untrusted write access. Newly cached responses are
+created with private permissions and published atomically.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |

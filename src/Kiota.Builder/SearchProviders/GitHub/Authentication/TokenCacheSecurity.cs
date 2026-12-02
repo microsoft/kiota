@@ -63,15 +63,15 @@ internal static class TokenCacheSecurity
         return true;
     }
 
-    internal static void ValidateFile(string path)
+    internal static void ValidateFile(string path, bool privateFile = true)
     {
         var attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw UnsafeStorage();
         if (OperatingSystem.IsWindows())
-            ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), true);
+            ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
         else
-            ValidateUnix(GetUnixStatus(path), false, true);
+            ValidateUnix(GetUnixStatus(path), false, privateFile);
     }
 
     internal static FileStream CreateFile(string path)
@@ -97,14 +97,14 @@ internal static class TokenCacheSecurity
     }
 
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The returned FileStream owns the native SafeFileHandle; failure paths dispose it.")]
-    internal static FileStream OpenRead(string path)
+    internal static FileStream OpenRead(string path, bool privateFile = true)
     {
         if (OperatingSystem.IsWindows())
         {
             var stream = new FileStream(path, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                ValidateWindows(stream.GetAccessControl(), true);
+                ValidateWindows(stream.GetAccessControl(), privateFile, false);
                 return stream;
             }
             catch
@@ -114,7 +114,7 @@ internal static class TokenCacheSecurity
             }
         }
 
-        // O_NOFOLLOW rejects the final link; the validated private parent prevents cross-account path replacement.
+        // O_NOFOLLOW rejects the final link; validated parents prevent cross-account path replacement.
         var noFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x8000 : 0x20000;
         var flags = OperatingSystem.IsLinux() ? noFollow | 0x80000 : 0x100 | 0x1000000;
         var descriptor = Open(path, flags);
@@ -123,7 +123,7 @@ internal static class TokenCacheSecurity
         var handle = new SafeFileHandle((IntPtr)descriptor, true);
         try
         {
-            ValidateUnix(GetUnixStatus(handle), false, true);
+            ValidateUnix(GetUnixStatus(handle), false, privateFile);
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -156,7 +156,7 @@ internal static class TokenCacheSecurity
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ValidateWindows(FileSystemSecurity security, bool privateEntry)
+    private static void ValidateWindows(FileSystemSecurity security, bool privateEntry, bool directory = true)
     {
         var owner = (SecurityIdentifier?)security.GetOwner(typeof(SecurityIdentifier));
         if (owner is null || (!CurrentUser.Equals(owner) &&
@@ -170,7 +170,7 @@ internal static class TokenCacheSecurity
                 rule.IdentityReference is SecurityIdentifier sid && IsTrustedWindowsIdentity(sid))
                 continue;
             var prohibited = privateEntry ? FileSystemRights.FullControl :
-                (FileSystemRights.Write & ~FileSystemRights.CreateDirectories) | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                (FileSystemRights.Write & ~(directory ? FileSystemRights.CreateDirectories : 0)) | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
             if ((rule.FileSystemRights & prohibited) != 0)
                 throw UnsafeStorage();
