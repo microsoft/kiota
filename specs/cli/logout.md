@@ -27,6 +27,19 @@ files may retain read-only access grants; credential files still require private
 permissions. If an open cache reader prevents replacement, the downloaded response is
 returned and the cache-write failure is logged.
 
+HTTP download diagnostics and source-location hints omit URL user information,
+query strings and fragments without changing the URLs used for requests. HTTP
+failures retain the status/error classification rather than raw response or inner
+exception text. CLI configuration traces include only language and generation flags;
+command exception telemetry records the exception type, not its message or stack.
+The interactive device-code instruction is unchanged.
+
+Logout does not scan project logs, clear VS Code/terminal history, retract exported
+telemetry or remove OS/runtime crash dumps. Existing logs created by older versions
+may contain sensitive values; review such artifacts through your approved handling
+process and revoke any exposed credentials. These diagnostic changes do not attest
+to host-managed log or crash-dump retention.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |

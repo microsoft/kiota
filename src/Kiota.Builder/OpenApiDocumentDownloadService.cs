@@ -9,6 +9,7 @@ using AsyncKeyedLock;
 using Kiota.Builder.Caching;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.APIsGuru;
 using Kiota.Builder.Validation;
 using Kiota.Builder.WorkspaceManagement;
@@ -92,7 +93,8 @@ internal partial class OpenApiDocumentDownloadService
             }
             catch (HttpRequestException ex)
             {
-                throw new InvalidOperationException($"Could not download the file at {inputPath}, reason: {ex.Message}", ex);
+                var safeException = DiagnosticFormatter.RedactHttpException(ex);
+                throw new InvalidOperationException($"Could not download the file at {DiagnosticFormatter.FormatLocation(inputPath)}, reason: {safeException.Message}", safeException);
             }
         else
             try
@@ -118,7 +120,11 @@ internal partial class OpenApiDocumentDownloadService
                 throw new InvalidOperationException($"Could not open the file at {inputPath}, reason: {ex.Message}", ex);
             }
         stopwatch.Stop();
-        LogReadOpenApiFile(stopwatch.ElapsedMilliseconds, inputPath);
+        if (Logger.IsEnabled(LogLevel.Trace))
+        {
+            var location = DiagnosticFormatter.FormatLocation(inputPath);
+            LogReadOpenApiFile(stopwatch.ElapsedMilliseconds, location);
+        }
         return (input, isDescriptionFromWorkspaceCopy);
     }
 
@@ -174,7 +180,11 @@ internal partial class OpenApiDocumentDownloadService
         }
         catch (Exception ex)
         {
-            LogOpenApiParsingCriticalError(ex, config.OpenAPIFilePath);
+            if (Logger.IsEnabled(LogLevel.Critical))
+            {
+                var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
+                LogOpenApiParsingCriticalError(ex, location);
+            }
             throw;
         }
         stopwatch.Stop();

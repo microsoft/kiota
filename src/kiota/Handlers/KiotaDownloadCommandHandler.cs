@@ -1,6 +1,5 @@
 ﻿using System.CommandLine;
 using System.Diagnostics;
-using System.Text.Json;
 using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
@@ -85,7 +84,7 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
         using (loggerFactory)
         {
             await CheckForNewVersionAsync(logger, cancellationToken).ConfigureAwait(false);
-            logger.LogTrace("configuration: {configuration}", JsonSerializer.Serialize(Configuration, KiotaConfigurationJsonContext.Default.KiotaConfiguration));
+            LogConfiguration(logger, Configuration.Generation);
 
             try
             {
@@ -98,7 +97,7 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error downloading a description: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -9,6 +10,8 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using kiota.Rpc;
+using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -114,6 +117,72 @@ public sealed class DocumentCachingProviderTests : IDisposable
         await using var result2 = await provider.GetDocumentAsync(new Uri("https://localhost/foo.json"), "foo", "bar.json", cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(result2);
         Assert.Equal(ResponsePayload.Length, result2.Length);
+    }
+
+    [Theory]
+    [InlineData(LogLevel.Warning)]
+    [InlineData(LogLevel.Trace)]
+    public async Task RedactsDownloadFailuresInLogsAndExceptionChainsAsync(LogLevel logLevel)
+    {
+        var uri = new Uri("https://synthetic-user:synthetic-password@cache-test.invalid:8443/openapi.yaml?sig=synthetic-query#synthetic-fragment");
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) => Assert.Equal(uri.OriginalString, request.RequestUri!.OriginalString))
+            .ThrowsAsync(new HttpRequestException(HttpRequestError.HttpProtocolError, $"Failed request: {uri}",
+                new InvalidOperationException("Bearer synthetic-response-secret"), HttpStatusCode.Unauthorized));
+        using var client = new HttpClient(handler.Object);
+        var logDirectory = Path.Combine(temporaryDirectory, "diagnostics");
+        using (var logger = new FileLogLogger(logDirectory, logLevel, "test"))
+        {
+            var provider = new DocumentCachingProvider(client, logger, temporaryDirectory);
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                provider.GetDocumentAsync(uri, "generation", "openapi.yaml", cancellationToken: TestContext.Current.CancellationToken));
+            logger.LogCritical(exception, "error generating the client: {Message}", exception.Message);
+
+            var httpException = Assert.IsType<HttpRequestException>(exception.InnerException);
+            Assert.Equal(HttpStatusCode.Unauthorized, httpException.StatusCode);
+            Assert.Equal(HttpRequestError.HttpProtocolError, httpException.HttpRequestError);
+            Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", exception.Message);
+            Assert.Contains("401", exception.Message);
+            Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+            using var activity = new Activity("synthetic-download-failure").Start();
+            activity.AddException(exception);
+            Assert.DoesNotContain("synthetic-", string.Join(" ", activity.Events.SelectMany(entry => entry.Tags).Select(tag => tag.Value)), StringComparison.Ordinal);
+        }
+        var log = await File.ReadAllTextAsync(Path.Combine(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
+        Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", log);
+        Assert.DoesNotContain("synthetic-", log, StringComparison.Ordinal);
+        handler.Protected().Verify("SendAsync", Times.Once(),
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("https://synthetic-user:synthetic-password@cache-test.invalid/openapi.yaml?sig=synthetic-query#synthetic-fragment")]
+    [InlineData("http://localhost/openapi.yaml?sig=synthetic-query#synthetic-fragment")]
+    public async Task RedactsSuccessfulDownloadLogsWithoutChangingRequestsAsync(string location)
+    {
+        var uri = new Uri(location);
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) => Assert.Equal(uri.OriginalString, request.RequestUri!.OriginalString))
+            .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ResponsePayload) });
+        using var client = new HttpClient(handler.Object);
+        var logger = new FakeLogger<DocumentCachingProvider>();
+        var provider = new DocumentCachingProvider(client, logger, temporaryDirectory) { Duration = TimeSpan.FromSeconds(-1) };
+        for (var index = 0; index < 2; index++)
+        {
+            await using var result = await provider.GetDocumentAsync(uri, "generation", "openapi.yaml",
+                cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(ResponsePayload.Length, result.Length);
+        }
+        Assert.NotEmpty(logger.LogEntries);
+        Assert.All(logger.LogEntries, entry => Assert.DoesNotContain("synthetic-", entry.message, StringComparison.Ordinal));
+        handler.Protected().Verify("SendAsync", Times.Exactly(2),
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
     }
 
     [Fact]

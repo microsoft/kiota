@@ -82,8 +82,10 @@ paths:
         Assert.Empty(logEntryForNoServerRule);
     }
 
-    [Fact]
-    public async Task GetDocumentFromStreamAsync_LogsSpecificationPathWhenParsingThrows()
+    [Theory]
+    [InlineData("repro-broken.json", "repro-broken.json")]
+    [InlineData("https://synthetic-user:synthetic-password@example.com/openapi.yaml?sig=synthetic-query#synthetic-fragment", "https://example.com/openapi.yaml")]
+    public async Task GetDocumentFromStreamAsync_LogsSpecificationPathWhenParsingThrows(string location, string expectedLocation)
     {
         const string brokenDocument = """
 {
@@ -110,7 +112,7 @@ paths:
 
         var generationConfig = new GenerationConfiguration
         {
-            OpenAPIFilePath = "repro-broken.json"
+            OpenAPIFilePath = location
         };
         var fakeLogger = new FakeLogger<OpenApiDocumentDownloadService>();
 
@@ -124,7 +126,8 @@ paths:
             .Where(l => l.message.Contains("Error parsing specification", StringComparison.OrdinalIgnoreCase));
 
         var logEntry = Assert.Single(parsingLogEntry);
-        Assert.Contains("repro-broken.json", logEntry.message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(expectedLocation, logEntry.message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("synthetic-", logEntry.message, StringComparison.Ordinal);
     }
 
     [Fact]

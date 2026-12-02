@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AsyncKeyedLock;
+using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
 
@@ -123,7 +124,11 @@ public partial class DocumentCachingProvider
             }
             else
             {
-                LogCacheFileOutOfDate(target, documentUri);
+                if (Logger.IsEnabled(LogLevel.Debug))
+                {
+                    var location = DiagnosticFormatter.FormatLocation(documentUri.AbsoluteUri);
+                    LogCacheFileOutOfDate(target, location);
+                }
                 try
                 {
                     File.Delete(target);
@@ -144,7 +149,11 @@ public partial class DocumentCachingProvider
     });
     private async Task<Stream> DownloadDocumentFromSourceAsync(Uri documentUri, string target, string? accept, CancellationToken token)
     {
-        LogCacheFileNotFound(target, documentUri);
+        if (Logger.IsEnabled(LogLevel.Debug))
+        {
+            var location = DiagnosticFormatter.FormatLocation(documentUri.AbsoluteUri);
+            LogCacheFileNotFound(target, location);
+        }
         var directory = Path.GetDirectoryName(target);
         Stream content = Stream.Null;
         try
@@ -158,7 +167,11 @@ public partial class DocumentCachingProvider
             await responseMessage.Content.CopyToAsync(content, token).ConfigureAwait(false);
             if (documentUri.IsLoopback)
             {
-                LogSkippingCacheWrite(documentUri);
+                if (Logger.IsEnabled(LogLevel.Information))
+                {
+                    var location = DiagnosticFormatter.FormatLocation(documentUri.AbsoluteUri);
+                    LogSkippingCacheWrite(location);
+                }
             }
             else
             {
@@ -197,7 +210,8 @@ public partial class DocumentCachingProvider
         }
         catch (HttpRequestException ex)
         {
-            throw new InvalidOperationException($"Could not download the file at {documentUri}, reason: {ex.Message}", ex);
+            var safeException = DiagnosticFormatter.RedactHttpException(ex);
+            throw new InvalidOperationException($"Could not download the file at {DiagnosticFormatter.FormatLocation(documentUri.AbsoluteUri)}, reason: {safeException.Message}", safeException);
         }
         catch (IOException ex)
         {
@@ -211,16 +225,16 @@ public partial class DocumentCachingProvider
     private partial void LogCacheFileUpToDate(string cacheFile, bool clearCache);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "cache file {CacheFile} is out of date, downloading from {Url}")]
-    private partial void LogCacheFileOutOfDate(string cacheFile, Uri url);
+    private partial void LogCacheFileOutOfDate(string cacheFile, string url);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "could not delete cache file {CacheFile}, reason: {Reason}")]
     private partial void LogCouldNotDeleteCache(string cacheFile, string reason);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "cache file {CacheFile} not found, downloading from {Url}")]
-    private partial void LogCacheFileNotFound(string cacheFile, Uri url);
+    private partial void LogCacheFileNotFound(string cacheFile, string url);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "skipping cache write for URI {Uri} as it is a loopback address")]
-    private partial void LogSkippingCacheWrite(Uri uri);
+    private partial void LogSkippingCacheWrite(string uri);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "could not write to cache file {CacheFile}, reason: {Reason}")]
     private partial void LogCouldNotWriteCache(string cacheFile, string reason);

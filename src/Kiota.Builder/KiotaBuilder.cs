@@ -130,7 +130,11 @@ public partial class KiotaBuilder
     {
         try
         {
-            LogApiManifestPath(config.ApiManifestPath);
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                var location = DiagnosticFormatter.FormatLocation(config.ApiManifestPath);
+                LogApiManifestPath(location);
+            }
             var pathParts = config.ApiManifestPath.Split(manifestPathSeparator, StringSplitOptions.RemoveEmptyEntries);
             var manifestPath = pathParts[0];
             var apiIdentifier = pathParts.Length > 1 ? pathParts[1] : string.Empty;
@@ -507,7 +511,11 @@ public partial class KiotaBuilder
             config.ApiRootUrl = candidateUrl;
             if (!config.IsPluginConfiguration)
             {
-                LogClientRootUrlSet(candidateUrl);
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    var location = DiagnosticFormatter.FormatLocation(candidateUrl);
+                    LogClientRootUrlSet(location);
+                }
             }
         }
         else
