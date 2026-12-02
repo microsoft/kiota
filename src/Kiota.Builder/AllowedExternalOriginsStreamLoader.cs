@@ -160,8 +160,8 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
     {
         if (allowedExternalOrigins.Contains("*"))
             return File.OpenRead(localPath);
-        // Pin the allowed directory targets before opening a path whose links may change.
-        var allowedPaths = allowedExternalOrigins.Select(ResolveAllowedPath).ToArray();
+        // Resolving links in an allowlist entry would implicitly authorize their targets.
+        var allowedPaths = allowedExternalOrigins.Select(NormalizeAllowedPath).ToArray();
         var stream = File.OpenRead(localPath);
         try
         {
@@ -177,18 +177,6 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
             stream.Dispose();
             throw;
         }
-    }
-
-    private static string ResolveAllowedPath(string allowedOrigin)
-    {
-        var pattern = NormalizeAllowedPath(allowedOrigin);
-        if (!Path.IsPathRooted(pattern))
-            return pattern;
-        var wildcardIndex = pattern.IndexOf('*', StringComparison.Ordinal);
-        // Only resolve the fixed directory prefix: resolving a complete entry would authorize a replaced file link.
-        var directoryEnd = pattern.LastIndexOf(Path.DirectorySeparatorChar, wildcardIndex < 0 ? pattern.Length - 1 : wildcardIndex);
-        var directory = pattern[..(directoryEnd + 1)];
-        return Path.Join(FileSystemPathExtensions.ResolveFinalPath(directory), pattern[(directoryEnd + 1)..]);
     }
 
     private bool IsAllowedUri(Uri targetUri)

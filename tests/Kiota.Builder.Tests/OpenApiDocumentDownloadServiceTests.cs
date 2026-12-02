@@ -771,6 +771,54 @@ components:
         }
     }
 
+    [Theory]
+    [InlineData("directory", false)]
+    [InlineData("directory", true)]
+    [InlineData("junction", false)]
+    [InlineData("junction", true)]
+    public async Task AllowedExternalOriginsStreamLoaderRequiresExplicitDirectoryLinkTargetAllowance(string linkKind, bool allowTarget)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var targetDirectory = Path.Join(tempDirectory, "outside");
+            Directory.CreateDirectory(targetDirectory);
+            await File.WriteAllTextAsync(Path.Join(targetDirectory, "pet.yaml"), "type: object", TestContext.Current.CancellationToken);
+            var linkDirectory = Path.Join(tempDirectory, "schemas");
+            link = CreateReferenceLink(linkDirectory, targetDirectory, linkKind);
+            var pattern = Path.Join(linkDirectory, "*");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient,
+                allowTarget ? [pattern, Path.Join(targetDirectory, "*")] : [pattern]);
+            var referenceUri = new Uri(Path.Join(linkDirectory, "pet.yaml"));
+            var baseUri = new Uri(Path.Join(tempDirectory, "openapi.yaml"));
+
+            if (allowTarget)
+            {
+                await using var stream = await loader.LoadAsync(baseUri, referenceUri, TestContext.Current.CancellationToken);
+                using var reader = new StreamReader(stream);
+                Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await using var stream = await loader.LoadAsync(baseUri, referenceUri, TestContext.Current.CancellationToken);
+                });
+                Assert.Contains("not allowed", exception.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
     [Fact]
     public async Task OpenedExternalReferencePathDoesNotFollowARetargetedLink()
     {
