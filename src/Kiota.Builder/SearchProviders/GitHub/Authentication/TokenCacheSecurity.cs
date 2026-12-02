@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Kiota.Builder.SearchProviders.GitHub.Authentication;
@@ -15,6 +16,40 @@ internal static class TokenCacheSecurity
 {
     internal const UnixFileMode DirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     internal const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    internal static bool DeleteTemporaryDirectory(string temporaryDirectory, string directoryName, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrEmpty(temporaryDirectory);
+        if (!Path.IsPathFullyQualified(temporaryDirectory))
+            throw new ArgumentException("The temporary directory must be fully qualified.", nameof(temporaryDirectory));
+        if (directoryName is not ("cache" or "backup"))
+            throw new ArgumentOutOfRangeException(nameof(directoryName));
+        var kiotaDirectory = Path.Join(temporaryDirectory, Constants.TempDirectoryName);
+        // A system temp directory can be shared. Validate each owned directory before traversing it.
+        if (!EnsureDirectory(kiotaDirectory, false, false))
+            return false;
+        return DeleteDirectory(Path.Join(kiotaDirectory, directoryName));
+
+        bool DeleteDirectory(string path)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!EnsureDirectory(path, false, false))
+                return false;
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot clear temporary Kiota data because it contains a symbolic link or junction.");
+                if (entry is DirectoryInfo)
+                    DeleteDirectory(entry.FullName);
+                else
+                    File.Delete(entry.FullName);
+            }
+            Directory.Delete(path);
+            return true;
+        }
+    }
 
     internal static bool EnsureDirectory(string path, bool privateDirectory, bool createIfMissing = true)
     {
