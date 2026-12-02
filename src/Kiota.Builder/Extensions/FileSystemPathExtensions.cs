@@ -53,6 +53,7 @@ internal static class FileSystemPathExtensions
 
     internal static string GetOpenedFilePath(SafeFileHandle handle)
     {
+        // Windows/macOS require native APIs to resolve an opened handle without looking up its original path again.
         if (OperatingSystem.IsWindows())
             return GetWindowsOpenedFilePath(handle);
         if (OperatingSystem.IsLinux())
@@ -66,7 +67,10 @@ internal static class FileSystemPathExtensions
         {
             var buffer = new byte[1024];
             const int GetPath = 50;
-            if (GetMacFilePath(handle, GetPath, buffer) == -1)
+            var result = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ?
+                GetMacArm64FilePath(handle, GetPath, 0, 0, 0, 0, 0, 0, buffer) :
+                GetMacFilePath(handle, GetPath, buffer);
+            if (result == -1)
                 throw new IOException("The opened external reference path could not be resolved.", new Win32Exception(Marshal.GetLastPInvokeError()));
             var length = Array.IndexOf(buffer, (byte)0);
             if (length < 0)
@@ -128,4 +132,12 @@ internal static class FileSystemPathExtensions
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     [SupportedOSPlatform("macos")]
     private static extern int GetMacFilePath(SafeFileHandle handle, int command, [Out] byte[] path);
+
+    // Darwin ARM64 passes varargs on the stack. Occupy x2-x7 so the pointer is the first stack argument.
+    // https://github.com/dotnet/runtime/issues/48752
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    [SupportedOSPlatform("macos")]
+    private static extern int GetMacArm64FilePath(SafeFileHandle handle, int command,
+        long x2, long x3, long x4, long x5, long x6, long x7, [Out] byte[] path);
 }

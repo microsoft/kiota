@@ -153,7 +153,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
     {
         return allowedExternalOrigins.Any(allowedOrigin =>
             allowedOrigin.Equals("*", StringComparison.Ordinal) ||
-            Matches(NormalizeAllowedPath(allowedOrigin), localPath, OperatingSystem.IsWindows()));
+            Matches(NormalizeAllowedPath(allowedOrigin), localPath));
     }
 
     private FileStream OpenAllowedLocalFile(string localPath, Uri targetUri)
@@ -167,7 +167,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         {
             // Validate the opened handle before exposing any bytes, including when a link changed during opening.
             var openedPath = FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle);
-            var isAllowed = allowedPaths.Any(pattern => Matches(pattern, openedPath, OperatingSystem.IsWindows()));
+            var isAllowed = allowedPaths.Any(pattern => Matches(pattern, openedPath));
             if (!isAllowed)
                 throw new InvalidOperationException($"The external reference {targetUri} resolves to a file that is not allowed. Add its target to --allowed-external-origins to load it.");
             return stream;
@@ -309,11 +309,11 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         return $"^{Regex.Escape(authority).Replace("\\*", AuthorityWildcardExpression, StringComparison.Ordinal)}{Regex.Escape(remainder).Replace("\\*", ".*", StringComparison.Ordinal)}$";
     }
 
-    private static bool Matches(string pattern, string candidate, bool ignoreCase = true)
+    private static bool Matches(string pattern, string candidate)
     {
         return pattern.Contains('*', StringComparison.Ordinal) ?
-            Regex.IsMatch(candidate, $"^{Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal)}$", ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None, RegexTimeout) :
-            pattern.Equals(candidate, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            Regex.IsMatch(candidate, $"^{Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal)}$", RegexOptions.IgnoreCase, RegexTimeout) :
+            pattern.Equals(candidate, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeAllowedPath(string allowedOrigin)

@@ -848,8 +848,37 @@ components:
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AllowedExternalOriginsStreamLoaderMatchesLocalPathsIgnoringCase(bool useWildcard)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaDirectory = Path.Join(tempDirectory, "schemas");
+            Directory.CreateDirectory(schemaDirectory);
+            var path = Path.Join(schemaDirectory, "pet.yaml");
+            await File.WriteAllTextAsync(path, "type: object", TestContext.Current.CancellationToken);
+            var pattern = Path.Join(tempDirectory, "SCHEMAS", useWildcard ? "*" : "PET.YAML");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [pattern]);
+
+            await using var stream = await loader.LoadAsync(null, new Uri(path), TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
     [Fact]
-    public async Task AllowedExternalOriginsStreamLoaderRejectsCaseDistinctLinkTargets()
+    public async Task AllowedExternalOriginsStreamLoaderMatchesLinkTargetsIgnoringCase()
     {
         if (OperatingSystem.IsWindows())
             Assert.Skip("This test requires a case-sensitive file system.");
@@ -870,11 +899,10 @@ components:
             using var httpClient = new HttpClient(new ResponseHandler());
             var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [Path.Join(allowedDirectory, "*")]);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            {
-                await using var stream = await loader.LoadAsync(
-                    new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(linkPath), TestContext.Current.CancellationToken);
-            });
+            await using var stream = await loader.LoadAsync(
+                new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(linkPath), TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
         }
         finally
         {
