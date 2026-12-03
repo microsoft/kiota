@@ -40,6 +40,28 @@ paths:
         _httpClient.Dispose();
     }
 
+    [Theory]
+    [InlineData("openapi:v1")]
+    [InlineData("openapi*.json")]
+    [InlineData("CON")]
+    [InlineData("NUL.json")]
+    public async Task LoadStreamAsyncDownloadsUrlsWithNonPortableFileNames(string fileName)
+    {
+        var uri = new Uri($"http://127.0.0.1:19873/{fileName}");
+        using var handler = new ResponseHandler();
+        using var client = new HttpClient(handler);
+        var service = new OpenApiDocumentDownloadService(client, new FakeLogger<OpenApiDocumentDownloadService>());
+        for (var index = 0; index < 2; index++)
+        {
+            var (stream, _) = await service.LoadStreamAsync(uri.AbsoluteUri, new GenerationConfiguration(),
+                cancellationToken: TestContext.Current.CancellationToken);
+            await using var responseStream = stream;
+            using var reader = new StreamReader(responseStream);
+            Assert.Contains("openapi: 3.0.0", await reader.ReadToEndAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        }
+        Assert.Equal(Enumerable.Repeat(uri.AbsoluteUri, 2), handler.RequestedUris);
+    }
+
     [Fact]
     public async Task GetDocumentFromStreamAsyncTest_IncludeKiotaValidationRulesInConfig()
     {

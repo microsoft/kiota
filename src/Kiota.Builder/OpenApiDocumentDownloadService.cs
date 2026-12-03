@@ -87,7 +87,7 @@ internal partial class OpenApiDocumentDownloadService
                     ClearCache = config.ClearCache,
                 };
                 var targetUri = APIsGuruSearchProvider.ChangeSourceUrlToGitHub(new Uri(inputPath)); // so updating existing clients doesn't break
-                var fileName = targetUri.GetFileName() is string name && !string.IsNullOrEmpty(name) ? name : "description.yml";
+                var fileName = DocumentCachingProvider.GetCacheFileName(targetUri);
                 input = await cachingProvider.GetDocumentAsync(targetUri, "generation", fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
                 LogLoadedRemoteSource();
             }

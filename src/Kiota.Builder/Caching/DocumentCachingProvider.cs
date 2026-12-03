@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AsyncKeyedLock;
+using Kiota.Builder.Extensions;
 using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
@@ -63,6 +64,21 @@ public partial class DocumentCachingProvider
     private static void ValidatePathComponent(string value, string parameterName)
     {
         ArgumentException.ThrowIfNullOrEmpty(value, parameterName);
+        if (!IsSafePathComponent(value))
+            throw new ArgumentException("Cache paths must use a single safe filename component.", parameterName);
+    }
+
+    internal static string GetCacheFileName(Uri documentUri)
+    {
+        ArgumentNullException.ThrowIfNull(documentUri);
+        var fileName = documentUri.GetFileName();
+        if (string.IsNullOrEmpty(fileName))
+            return "description.yml";
+        return IsSafePathComponent(fileName) ? fileName : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fileName)));
+    }
+
+    private static bool IsSafePathComponent(string value)
+    {
         var deviceName = value.Split('.')[0].TrimEnd(' ');
         var reserved = deviceName.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
             deviceName.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
@@ -71,11 +87,10 @@ public partial class DocumentCachingProvider
             deviceName.Length == 4 &&
             (deviceName.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || deviceName.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
             (deviceName[3] is >= '1' and <= '9' or '\u00B9' or '\u00B2' or '\u00B3');
-        if (string.IsNullOrWhiteSpace(value) || value is "." or ".." || Path.IsPathRooted(value) ||
+        return !(string.IsNullOrWhiteSpace(value) || value is "." or ".." || Path.IsPathRooted(value) ||
             value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             value.IndexOfAny(['/', '\\', ':', '<', '>', '"', '|', '?', '*']) >= 0 ||
-            value.EndsWith('.') || value.EndsWith(' ') || reserved)
-            throw new ArgumentException("Cache paths must use a single safe filename component.", parameterName);
+            value.EndsWith('.') || value.EndsWith(' ') || reserved);
     }
 
     private void EnsureCacheDirectories(string intermediateFolderName, string hashedUrl)

@@ -27,6 +27,11 @@ files may retain read-only access grants; credential files still require private
 permissions. If an open cache reader prevents replacement, the downloaded response is
 returned and the cache-write failure is logged.
 
+URL path segments are not required to be valid local filenames. URL-derived cache
+filenames that are not safe file components are hashed without changing the request
+URL. Cache categories and explicitly supplied filesystem components remain strictly
+validated.
+
 HTTP download diagnostics and source-location hints omit URL user information,
 query strings and fragments without changing the URLs used for requests. HTTP
 failures retain the status/error classification rather than raw response or inner

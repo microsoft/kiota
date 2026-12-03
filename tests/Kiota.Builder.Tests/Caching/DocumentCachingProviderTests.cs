@@ -94,6 +94,35 @@ public sealed class DocumentCachingProviderTests : IDisposable
         Assert.NotNull(result);
         Assert.Equal(ResponsePayload.Length, result.Length);
     }
+
+    [Theory]
+    [InlineData("openapi:v1")]
+    [InlineData("openapi*.json")]
+    [InlineData("CON")]
+    [InlineData("NUL.json")]
+    public async Task CachesDocumentsWithNonPortableUrlFileNamesAsync(string fileName)
+    {
+        var uri = new Uri($"https://cache-test.invalid/{fileName}");
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) => Assert.Equal(uri.AbsoluteUri, request.RequestUri!.AbsoluteUri))
+            .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ResponsePayload) });
+        using var client = new HttpClient(handler.Object);
+        var provider = new DocumentCachingProvider(client, new Mock<ILogger>().Object, temporaryDirectory);
+        for (var index = 0; index < 2; index++)
+        {
+            await using var stream = await provider.GetDocumentAsync(uri, "generation", DocumentCachingProvider.GetCacheFileName(uri),
+                cancellationToken: TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(stream);
+            Assert.Equal(ResponsePayload, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+        var cachedFile = Assert.Single(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+        Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(cachedFile, TestContext.Current.CancellationToken));
+        handler.Protected().Verify("SendAsync", Times.Once(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+    }
+
     [Fact]
     public async Task GetsWhenCacheIsOutdatedAsync()
     {
