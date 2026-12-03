@@ -40,6 +40,30 @@ may contain sensitive values; review such artifacts through your approved handli
 process and revoke any exposed credentials. These diagnostic changes do not attest
 to host-managed log or crash-dump retention.
 
+## Data retained after logout
+
+Logout removes Kiota's local GitHub credentials and disposable temporary responses
+and rollback snapshots. It does not delete project inputs or deliverables merely
+because they were obtained while signed in.
+
+| Retained data | Why it is preserved | Sensitivity to consider |
+| -- | -- | -- |
+| `.kiota/workspace.json` and `.kiota/apimanifest.json` | Record client/plugin definitions, API dependencies and generation settings needed to continue maintaining the project. Deleting them would remove project configuration rather than just sign out. | May contain proprietary API metadata, paths and source/deployment URLs. URLs can contain access credentials. |
+| `kiota-lock.json` in an output directory | Records the description location/hash and generation options used to update an existing client. | May contain proprietary generation metadata and credential-bearing description URLs. |
+| `.kiota/documents/<consumer>/openapi.<extension>` | Saved description inputs are reused by applicable workspace operations. They are project material, distinct from the temporary HTTP response cache. | Full descriptions can contain proprietary schemas, endpoint details, examples or sensitive values supplied in the source. |
+| Explicitly downloaded descriptions and other user-selected input files | These are files the user chose to keep or supplied as inputs. Logout must not act as a project-file deletion command. | Retain the sensitivity of the original content, including any embedded credentials. |
+| Generated source and other generation output | These are deliverables used by the consuming application and may include user changes. Removing them could destroy work or break the application. | Can retain schema-derived names, URLs, defaults or examples; generation does not establish that the output is nonsensitive. |
+| Existing project logs, VS Code/terminal history, exported telemetry and host crash dumps | These have separate project/host retention lifecycles and are not all owned or controllable by the logout command. Logout does not scan for or delete them. | Older diagnostics or host capture may contain secrets; use approved handling and revoke exposed credentials where necessary. |
+
+Logout sets no expiry for the retained project files and does not add encryption
+or change their permissions. Retention is for continued project use, not a guarantee
+that every subsequent operation works offline or that the content is safe to share.
+Protect retained material with appropriate filesystem/repository access controls
+and encryption where required, avoid embedding credentials in URLs or source files,
+and remove material through its normal project or host lifecycle when no longer
+needed. Signing out does not withdraw access to copies already downloaded or
+generated.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |
