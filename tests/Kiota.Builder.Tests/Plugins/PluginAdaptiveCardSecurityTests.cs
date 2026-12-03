@@ -249,6 +249,10 @@ public sealed class PluginAdaptiveCardSecurityTests : IDisposable
         {
             Assert.Skip("Creating symbolic links requires additional privileges on this system.");
         }
+        catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xFFFF) == 1314)
+        {
+            Assert.Skip("Creating symbolic links requires additional privileges on this system.");
+        }
         try
         {
             var service = CreateService("widgets_get", configuration);
