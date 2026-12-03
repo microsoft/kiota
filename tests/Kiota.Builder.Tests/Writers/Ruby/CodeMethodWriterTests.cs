@@ -872,8 +872,10 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.Contains("set_content_from_parsable", result);
         Assert.DoesNotContain("set_content_from_scalar", result);
     }
-    [Fact]
-    public void WritesModelFactoryBody()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3000)]
+    public void WritesModelFactoryBody(int mappingCount)
     {
         setup();
         var parentModel = root.AddClass(new CodeClass
@@ -902,11 +904,14 @@ public sealed class CodeMethodWriterTests : IDisposable
             },
             IsStatic = true,
         }).First();
-        parentModel.DiscriminatorInformation.AddDiscriminatorMapping("ns.childmodel", new CodeType
+        for (var i = 0; i < mappingCount; i++)
         {
-            Name = "childModel",
-            TypeDefinition = childModel,
-        });
+            parentModel.DiscriminatorInformation.AddDiscriminatorMapping($"ns.childmodel{i:D4}", new CodeType
+            {
+                Name = "childModel",
+                TypeDefinition = childModel,
+            });
+        }
         parentModel.DiscriminatorInformation.DiscriminatorPropertyName = "@odata.type";
         factoryMethod.AddParameter(new CodeParameter
         {
@@ -928,9 +933,9 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.Contains("mapping_value_node = parse_node.get_child_node(\"@odata.type\")", result);
         Assert.Contains("unless mapping_value_node.nil?", result);
         Assert.Contains("mapping_value = mapping_value_node.get_string_value", result);
-        Assert.Contains("case mapping_value", result);
-        Assert.Contains("when \"ns.childmodel\"", result);
-        Assert.Contains("return ChildModel.new", result);
+        Assert.DoesNotContain("case mapping_value", result);
+        Assert.Equal(Enumerable.Range(0, mappingCount).Select(static i => $"return ChildModel.new if \"ns.childmodel{i:D4}\" === mapping_value"),
+            result.Split('\n').Select(static line => line.Trim()).Where(static line => line.StartsWith("return ChildModel.new", StringComparison.Ordinal)));
         Assert.Contains(result.Split('\n'), static x => x.Trim() == "ParentModel.new");
         AssertExtensions.CurlyBracesAreClosed(result);
     }
@@ -988,7 +993,7 @@ public sealed class CodeMethodWriterTests : IDisposable
         writer.Write(factoryMethod);
         var result = tw.ToString();
         Assert.Contains("mapping_value_node = parse_node.get_child_node(\"@odata.ty\\\"pe\\nx\")", result);
-        Assert.Contains("when \"ns.chi\\\"ld\\nmodel\"", result);
+        Assert.Contains("return ChildModel.new if \"ns.chi\\\"ld\\nmodel\" === mapping_value", result);
     }
     [Fact]
     public void DoesntWriteFactorySwitchOnMissingParameter()
@@ -1085,7 +1090,7 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.DoesNotContain("unless mapping_value_node.nil?", result);
         Assert.DoesNotContain("mapping_value = mapping_value_node.get_string_value", result);
         Assert.DoesNotContain("case mapping_value", result);
-        Assert.DoesNotContain("when \"ns.childmodel\"", result);
+        Assert.DoesNotContain("return ChildModel.new", result);
         Assert.Contains(result.Split('\n'), static x => x.Trim() == "ParentModel.new");
         AssertExtensions.CurlyBracesAreClosed(result);
     }
@@ -1131,7 +1136,7 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.DoesNotContain("unless mapping_value_node.nil?", result);
         Assert.DoesNotContain("mapping_value = mapping_value_node.get_string_value", result);
         Assert.DoesNotContain("case mapping_value", result);
-        Assert.DoesNotContain("when \"ns.childmodel\"", result);
+        Assert.DoesNotContain("return ChildModel.new", result);
         Assert.Contains(result.Split('\n'), static x => x.Trim() == "ParentModel.new");
         AssertExtensions.CurlyBracesAreClosed(result);
     }

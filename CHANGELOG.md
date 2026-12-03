@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.
+- Ruby: fixed model factories with large discriminator mappings exceeding Ruby's parser nesting limit.
 
 ## [1.39.0] - 2026-11-17
 
@@ -1980,4 +1981,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Initial GitHub release
-
