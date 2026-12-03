@@ -64,6 +64,35 @@ and remove material through its normal project or host lifecycle when no longer
 needed. Signing out does not withdraw access to copies already downloaded or
 generated.
 
+## Historical diagnostics and crash artifacts
+
+Kiota maintainers are responsible for preventing sensitive diagnostic emission,
+identifying affected versions and providing remediation guidance. Assigning custody
+of an artifact to a host or project owner does not transfer that product responsibility
+or establish that historical artifacts contain no authentication material.
+
+| Area | Responsible role | Responsibility |
+| -- | -- | -- |
+| Kiota diagnostic generation | Kiota maintainers | Prevent sensitive emission, maintain regression coverage and coordinate guidance and response for affected versions. |
+| Existing project logs and VS Code/terminal history | Project/workstation administrator | Control access, retention and approved disposal of local copies, using Kiota's affected-version and handling guidance. |
+| Kiota-managed telemetry destinations | Kiota Engineering Team | Own destination inventory, access controls, retention, incident response and authorized deletion/purge decisions, including downstream copies. Custom destination operators are responsible for their own backends. |
+| OS/.NET/VS Code crash dumps and CI artifacts | Host/CI administrator | Control capture, storage, access, retention and approved disposal. Kiota maintainers remain responsible for any product-controlled capture or upload. |
+| Copies received for support or incident investigation | Receiving support/security team | Use approved restricted transfer and storage, minimize copies and apply investigation retention and disposal requirements. |
+
+For suspected historical exposure, restrict access and further sharing, engage the
+applicable security-response process, and revoke or rotate affected credentials with
+the credential owner/provider when indicated. Preserve only authorized evidence
+needed for investigation or retention obligations; dispose of other copies through
+approved procedures, including downstream exports or support copies where applicable.
+Do not post raw logs, dumps or credentials in public issues. Local logout alone does
+not invalidate credentials exposed in an earlier artifact.
+
+Crash dumps can contain process-memory secrets even when log messages are redacted.
+The responsibility model and handling guidance are not proof of effective host or
+backend controls: access, retention, capture settings and historical remediation
+still need confirmation from the responsible operators. Logout does not automatically
+perform this investigation, erase these artifacts or retract exported copies.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |
