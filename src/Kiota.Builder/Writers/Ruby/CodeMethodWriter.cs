@@ -117,11 +117,14 @@ public class CodeMethodWriter : BaseElementWriter<CodeMethod, RubyConventionServ
             writer.WriteLine($"{NodeVarName} = {RubyConventionService.GetParameterName(parseNodeParameter)}.get_child_node(\"{RubyConventionService.SanitizeRubyDoubleQuoteLiteral(parentClass.DiscriminatorInformation.DiscriminatorPropertyName)}\")");
             writer.StartBlock($"unless {NodeVarName}.nil?");
             writer.WriteLine($"{DiscriminatorMappingVarName} = {NodeVarName}.get_string_value");
-            // Ruby's parser nests case branches internally, which can fail for large discriminator maps.
+            writer.StartBlock($"case {DiscriminatorMappingVarName}", false);
             foreach (var mappedType in discriminatorMappings)
             {
-                writer.WriteLine($"return {mappedType.Value.AllTypes.First().Name.ToFirstCharacterUpperCase()}.new if \"{RubyConventionService.SanitizeRubyDoubleQuoteLiteral(mappedType.Key)}\" === {DiscriminatorMappingVarName}");
+                writer.StartBlock($"when \"{RubyConventionService.SanitizeRubyDoubleQuoteLiteral(mappedType.Key)}\"");
+                writer.WriteLine($"return {mappedType.Value.AllTypes.First().Name.ToFirstCharacterUpperCase()}.new");
+                writer.DecreaseIndent();
             }
+            writer.CloseBlock("end", false);
             writer.CloseBlock("end");
         }
         writer.WriteLine($"{parentClass.Name.ToFirstCharacterUpperCase()}.new");
