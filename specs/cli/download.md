@@ -4,6 +4,10 @@
 
 Downloads an API description.
 
+Temporary cache filenames are derived from the description URL, independently of
+`--output`. URL basenames that are not safe cache filenames are hashed; the chosen
+output path is unchanged and follows the current platform's filesystem rules.
+
 ## Parameters
 
 | Parameters | Required | Example | Description | Telemetry |

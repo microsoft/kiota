@@ -68,7 +68,7 @@ public partial class DocumentCachingProvider
             throw new ArgumentException("Cache paths must use a single safe filename component.", parameterName);
     }
 
-    internal static string GetCacheFileName(Uri documentUri)
+    public static string GetCacheFileName(Uri documentUri)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
         var fileName = documentUri.GetFileName();
