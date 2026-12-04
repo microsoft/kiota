@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -24,7 +25,7 @@ public class RpcDeserializationTests
         using var client = clientStream;
         using var server = serverStream;
         using var rpc = KiotaRpcCommandHandler.CreateRpcConnection(server);
-        Canary.Constructions = 0;
+        Canary.Instances.Clear();
         var unexpected = $$"""{"$type":"{{typeof(Canary).AssemblyQualifiedName}}","value":"inert"}""";
         var parameters = positional
             ? $$"""[{{unexpected}},[],[],false,false]"""
@@ -36,13 +37,13 @@ public class RpcDeserializationTests
 
         Assert.Equal(1, error.RootElement.GetProperty("id").GetInt32());
         Assert.Equal(-32602, error.RootElement.GetProperty("error").GetProperty("code").GetInt32());
-        Assert.Equal(0, Canary.Constructions);
+        Assert.Empty(Canary.Instances);
 
         await SendAsync(client, """{"jsonrpc":"2.0","id":2,"method":"GetVersion","params":[]}""", timeout.Token);
         using var result = await ReadResponseAsync(client, timeout.Token);
         Assert.Equal(2, result.RootElement.GetProperty("id").GetInt32());
         Assert.False(string.IsNullOrEmpty(result.RootElement.GetProperty("result").GetString()));
-        Assert.Equal(0, Canary.Constructions);
+        Assert.Empty(Canary.Instances);
     }
 
     private static async Task SendAsync(Stream stream, string payload, CancellationToken cancellationToken)
@@ -74,11 +75,11 @@ public class RpcDeserializationTests
 
     public sealed class Canary
     {
-        internal static int Constructions;
+        internal static readonly ConcurrentQueue<Canary> Instances = new();
 
         public Canary()
         {
-            Interlocked.Increment(ref Constructions);
+            Instances.Enqueue(this);
         }
 
         public string Value
