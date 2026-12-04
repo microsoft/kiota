@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Kiota.Builder.SearchProviders.GitHub.Authentication;
@@ -15,6 +16,40 @@ internal static class TokenCacheSecurity
 {
     internal const UnixFileMode DirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     internal const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    internal static bool DeleteTemporaryDirectory(string temporaryDirectory, string directoryName, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrEmpty(temporaryDirectory);
+        if (!Path.IsPathFullyQualified(temporaryDirectory))
+            throw new ArgumentException("The temporary directory must be fully qualified.", nameof(temporaryDirectory));
+        if (directoryName is not ("cache" or "backup"))
+            throw new ArgumentOutOfRangeException(nameof(directoryName));
+        var kiotaDirectory = Path.Join(temporaryDirectory, Constants.TempDirectoryName);
+        // A system temp directory can be shared. Validate each owned directory before traversing it.
+        if (!EnsureDirectory(kiotaDirectory, false, false))
+            return false;
+        return DeleteDirectory(Path.Join(kiotaDirectory, directoryName));
+
+        bool DeleteDirectory(string path)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!EnsureDirectory(path, false, false))
+                return false;
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot clear temporary Kiota data because it contains a symbolic link or junction.");
+                if (entry is DirectoryInfo)
+                    DeleteDirectory(entry.FullName);
+                else
+                    File.Delete(entry.FullName);
+            }
+            Directory.Delete(path);
+            return true;
+        }
+    }
 
     internal static bool EnsureDirectory(string path, bool privateDirectory, bool createIfMissing = true)
     {
@@ -63,15 +98,15 @@ internal static class TokenCacheSecurity
         return true;
     }
 
-    internal static void ValidateFile(string path)
+    internal static void ValidateFile(string path, bool privateFile = true)
     {
         var attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw UnsafeStorage();
         if (OperatingSystem.IsWindows())
-            ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), true);
+            ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
         else
-            ValidateUnix(GetUnixStatus(path), false, true);
+            ValidateUnix(GetUnixStatus(path, privateFile), false, privateFile);
     }
 
     internal static FileStream CreateFile(string path)
@@ -97,14 +132,14 @@ internal static class TokenCacheSecurity
     }
 
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The returned FileStream owns the native SafeFileHandle; failure paths dispose it.")]
-    internal static FileStream OpenRead(string path)
+    internal static FileStream OpenRead(string path, bool privateFile = true)
     {
         if (OperatingSystem.IsWindows())
         {
             var stream = new FileStream(path, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                ValidateWindows(stream.GetAccessControl(), true);
+                ValidateWindows(stream.GetAccessControl(), privateFile, false);
                 return stream;
             }
             catch
@@ -114,7 +149,7 @@ internal static class TokenCacheSecurity
             }
         }
 
-        // O_NOFOLLOW rejects the final link; the validated private parent prevents cross-account path replacement.
+        // O_NOFOLLOW rejects the final link; validated parents prevent cross-account path replacement.
         var noFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x8000 : 0x20000;
         var flags = OperatingSystem.IsLinux() ? noFollow | 0x80000 : 0x100 | 0x1000000;
         var descriptor = Open(path, flags);
@@ -123,7 +158,7 @@ internal static class TokenCacheSecurity
         var handle = new SafeFileHandle((IntPtr)descriptor, true);
         try
         {
-            ValidateUnix(GetUnixStatus(handle), false, true);
+            ValidateUnix(GetUnixStatus(handle, privateFile), false, privateFile);
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -156,7 +191,7 @@ internal static class TokenCacheSecurity
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ValidateWindows(FileSystemSecurity security, bool privateEntry)
+    private static void ValidateWindows(FileSystemSecurity security, bool privateEntry, bool directory = true)
     {
         var owner = (SecurityIdentifier?)security.GetOwner(typeof(SecurityIdentifier));
         if (owner is null || (!CurrentUser.Equals(owner) &&
@@ -170,7 +205,7 @@ internal static class TokenCacheSecurity
                 rule.IdentityReference is SecurityIdentifier sid && IsTrustedWindowsIdentity(sid))
                 continue;
             var prohibited = privateEntry ? FileSystemRights.FullControl :
-                (FileSystemRights.Write & ~FileSystemRights.CreateDirectories) | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                (FileSystemRights.Write & ~(directory ? FileSystemRights.CreateDirectories : 0)) | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
             if ((rule.FileSystemRights & prohibited) != 0)
                 throw UnsafeStorage();
@@ -188,7 +223,7 @@ internal static class TokenCacheSecurity
 
     private readonly record struct UnixStatus(uint UserId, int Mode, uint LinkCount);
 
-    private static UnixStatus GetUnixStatus(string path)
+    private static UnixStatus GetUnixStatus(string path, bool privateEntry = true)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(-100, path, 0x100);
@@ -198,13 +233,13 @@ internal static class TokenCacheSecurity
                 MacLStat64(path, out var status) : MacLStat(path, out status);
             if (result != 0)
                 throw new IOException("Unable to validate credential cache ownership.", new Win32Exception(Marshal.GetLastPInvokeError()));
-            ValidateMacAcl(MacGetAcl(path, 0x100));
+            ValidateMacAcl(MacGetAcl(path, 0x100), privateEntry);
             return new(status.UserId, status.Mode, status.LinkCount);
         }
         throw new PlatformNotSupportedException();
     }
 
-    private static UnixStatus GetUnixStatus(SafeFileHandle handle)
+    private static UnixStatus GetUnixStatus(SafeFileHandle handle, bool privateEntry = true)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(handle.DangerousGetHandle().ToInt32(), string.Empty, 0x1000);
@@ -212,11 +247,11 @@ internal static class TokenCacheSecurity
             MacFStat64(handle, out var status) : MacFStat(handle, out status);
         if (result != 0)
             throw new IOException("Unable to validate the opened credential cache.", new Win32Exception(Marshal.GetLastPInvokeError()));
-        ValidateMacAcl(MacGetFdAcl(handle, 0x100));
+        ValidateMacAcl(MacGetFdAcl(handle, 0x100), privateEntry);
         return new(status.UserId, status.Mode, status.LinkCount);
     }
 
-    private static void ValidateMacAcl(IntPtr acl)
+    private static void ValidateMacAcl(IntPtr acl, bool privateEntry)
     {
         if (acl == IntPtr.Zero)
         {
@@ -232,9 +267,16 @@ internal static class TokenCacheSecurity
             while ((result = MacGetAclEntry(acl, entryId, out var entry)) == 0)
             {
                 entryId = -1;
-                // Darwin ACL grants can override owner-only POSIX modes. Fail closed on any additional grant.
-                if (MacGetAclTag(entry, out var tag) != 0 || tag == 1)
+                if (MacGetAclTag(entry, out var tag) != 0 || tag is not (1 or 2))
                     throw UnsafeStorage();
+                if (tag == 1)
+                {
+                    // HTTP caches permit read-only grants; credentials reject every additional grant.
+                    const ulong readOnlyPermissions = (1UL << 1) | (1UL << 7) | (1UL << 9) | (1UL << 11) | (1UL << 20);
+                    if (privateEntry || MacGetAclPermissions(entry, out var permissions) != 0 ||
+                        (permissions & ~readOnlyPermissions) != 0)
+                        throw UnsafeStorage();
+                }
             }
             if (result != -1 || Marshal.GetLastPInvokeError() != 22)
                 throw new IOException("Unable to enumerate credential cache access controls.");
@@ -319,6 +361,10 @@ internal static class TokenCacheSecurity
     [DllImport("libc", EntryPoint = "acl_get_tag_type", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int MacGetAclTag(IntPtr entry, out int tag);
+
+    [DllImport("libc", EntryPoint = "acl_get_permset_mask_np", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MacGetAclPermissions(IntPtr entry, out ulong permissions);
 
     [DllImport("libc", EntryPoint = "acl_free")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
