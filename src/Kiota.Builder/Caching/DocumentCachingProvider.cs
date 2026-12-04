@@ -74,7 +74,9 @@ public partial class DocumentCachingProvider
         var fileName = documentUri.GetFileName();
         if (string.IsNullOrEmpty(fileName))
             return "description.yml";
-        return IsSafePathComponent(fileName) ? fileName : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fileName)));
+        return IsSafePathComponent(fileName) && Encoding.UTF8.GetByteCount(fileName) <= 255
+            ? fileName
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fileName)));
     }
 
     private static bool IsSafePathComponent(string value)
