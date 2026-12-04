@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -9,6 +10,7 @@ using System.Threading.Tasks;
 using kiota.Rpc;
 using Kiota.Builder;
 using Kiota.Builder.Configuration;
+using Kiota.Builder.Extensions;
 using Microsoft.OpenApi;
 using Xunit;
 
@@ -487,9 +489,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderAllowsFullLocalPaths()
     {
         var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
-        var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
             using var httpClient = new HttpClient(new ResponseHandler());
@@ -513,9 +517,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderAllowsWildcardFileUris()
     {
         var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        var schemaPath = Path.Join(tempDirectory, "schemas", "pet.yaml");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaPath = Path.Join(tempDirectory, "schemas", "pet.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
             using var httpClient = new HttpClient(new ResponseHandler());
@@ -621,9 +627,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderLoadsCanonicalLocalPaths(string referencePath, string fileName)
     {
         var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        var allowedDirectory = Path.Join(tempDirectory, "safe");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var allowedDirectory = Path.Join(tempDirectory, "safe");
             Directory.CreateDirectory(allowedDirectory);
             var schemaPath = Path.Join(allowedDirectory, fileName);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
@@ -672,6 +680,322 @@ components:
         }
     }
 
+    [Theory]
+    [InlineData("file", false, false)]
+    [InlineData("directory", false, false)]
+    [InlineData("junction", false, false)]
+    [InlineData("file", false, true)]
+    [InlineData("directory", false, true)]
+    [InlineData("junction", false, true)]
+    [InlineData("file", true, false)]
+    [InlineData("directory", true, false)]
+    [InlineData("junction", true, false)]
+    public async Task AllowedExternalOriginsStreamLoaderValidatesLinkTargets(string linkKind, bool targetIsAllowed, bool useFileUriPattern)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var allowedDirectory = Path.Join(tempDirectory, "safe");
+            var targetDirectory = Path.Join(tempDirectory, targetIsAllowed ? "safe" : "outside");
+            Directory.CreateDirectory(allowedDirectory);
+            Directory.CreateDirectory(Path.Join(targetDirectory, "models"));
+            var targetPath = Path.Join(targetDirectory, "models", "pet.yaml");
+            await File.WriteAllTextAsync(targetPath, "type: object", TestContext.Current.CancellationToken);
+            var linkPath = Path.Join(allowedDirectory, linkKind == "file" ? "linked.yaml" : "linked");
+            link = CreateReferenceLink(linkPath, linkKind == "file" ? targetPath : Path.GetDirectoryName(targetPath)!, linkKind);
+            var referencePath = linkKind == "file" ? linkPath : Path.Join(linkPath, "pet.yaml");
+            var pattern = Path.Join(allowedDirectory, "*");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient,
+                ["https://example.com/*", useFileUriPattern ? new Uri(pattern).AbsoluteUri : pattern]);
+
+            if (targetIsAllowed)
+            {
+                await using var stream = await loader.LoadAsync(
+                    new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(referencePath), TestContext.Current.CancellationToken);
+                using var reader = new StreamReader(stream);
+                Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await using var stream = await loader.LoadAsync(
+                        new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(referencePath), TestContext.Current.CancellationToken);
+                });
+                Assert.Contains("not allowed", exception.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AllowedExternalOriginsStreamLoaderRequiresExplicitFileLinkTargetAllowance(bool allowTarget)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var targetPath = Path.Join(tempDirectory, "pet.yaml");
+            var linkPath = Path.Join(tempDirectory, "linked.yaml");
+            await File.WriteAllTextAsync(targetPath, "type: object", TestContext.Current.CancellationToken);
+            link = CreateReferenceLink(linkPath, targetPath, "file");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient,
+                allowTarget ? [linkPath, targetPath] : [linkPath]);
+
+            if (allowTarget)
+            {
+                await using var stream = await loader.LoadAsync(
+                    new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(linkPath), TestContext.Current.CancellationToken);
+                using var reader = new StreamReader(stream);
+                Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await using var stream = await loader.LoadAsync(
+                        new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(linkPath), TestContext.Current.CancellationToken);
+                });
+            }
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("directory", false)]
+    [InlineData("directory", true)]
+    [InlineData("junction", false)]
+    [InlineData("junction", true)]
+    public async Task AllowedExternalOriginsStreamLoaderRequiresExplicitDirectoryLinkTargetAllowance(string linkKind, bool allowTarget)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var targetDirectory = Path.Join(tempDirectory, "outside");
+            Directory.CreateDirectory(targetDirectory);
+            await File.WriteAllTextAsync(Path.Join(targetDirectory, "pet.yaml"), "type: object", TestContext.Current.CancellationToken);
+            var linkDirectory = Path.Join(tempDirectory, "schemas");
+            link = CreateReferenceLink(linkDirectory, targetDirectory, linkKind);
+            var pattern = Path.Join(linkDirectory, "*");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient,
+                allowTarget ? [pattern, Path.Join(targetDirectory, "*")] : [pattern]);
+            var referenceUri = new Uri(Path.Join(linkDirectory, "pet.yaml"));
+            var baseUri = new Uri(Path.Join(tempDirectory, "openapi.yaml"));
+
+            if (allowTarget)
+            {
+                await using var stream = await loader.LoadAsync(baseUri, referenceUri, TestContext.Current.CancellationToken);
+                using var reader = new StreamReader(stream);
+                Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await using var stream = await loader.LoadAsync(baseUri, referenceUri, TestContext.Current.CancellationToken);
+                });
+                Assert.Contains("not allowed", exception.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenedExternalReferencePathDoesNotFollowARetargetedLink()
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            var originalPath = Path.Join(tempDirectory, "original.yaml");
+            var replacementPath = Path.Join(tempDirectory, "replacement.yaml");
+            var linkPath = Path.Join(tempDirectory, "linked.yaml");
+            await File.WriteAllTextAsync(originalPath, "type: object", TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(replacementPath, "type: string", TestContext.Current.CancellationToken);
+            link = CreateReferenceLink(linkPath, originalPath, "file");
+            await using var stream = File.OpenRead(linkPath);
+            link.Delete();
+            link = CreateReferenceLink(linkPath, replacementPath, "file");
+
+            Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(replacementPath),
+                FileSystemPathExtensions.ResolveFinalPath(stream.Name));
+            Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(originalPath),
+                FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle));
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenedExternalReferencePathPreservesUnicodeAndLongPaths(bool useLongPath)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var targetDirectory = tempDirectory;
+            if (useLongPath)
+                for (var i = 0; i < 7; i++)
+                    targetDirectory = Path.Join(targetDirectory, new string('a', 80));
+            Directory.CreateDirectory(targetDirectory);
+            var path = Path.Join(targetDirectory, "pet-\u732b.yaml");
+            await File.WriteAllTextAsync(path, "type: object", TestContext.Current.CancellationToken);
+            await using var stream = File.OpenRead(path);
+
+            Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(path),
+                FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AllowedExternalOriginsStreamLoaderMatchesLocalPathsIgnoringCase(bool useWildcard)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaDirectory = Path.Join(tempDirectory, "schemas");
+            Directory.CreateDirectory(schemaDirectory);
+            var path = Path.Join(schemaDirectory, "pet.yaml");
+            await File.WriteAllTextAsync(path, "type: object", TestContext.Current.CancellationToken);
+            var pattern = Path.Join(tempDirectory, "SCHEMAS", useWildcard ? "*" : "PET.YAML");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [pattern]);
+
+            await using var stream = await loader.LoadAsync(null, new Uri(path), TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task AllowedExternalOriginsStreamLoaderMatchesLinkTargetsIgnoringCase()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("This test requires a case-sensitive file system.");
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        FileSystemInfo link = null;
+        try
+        {
+            var allowedDirectory = Path.Join(tempDirectory, "safe");
+            var targetDirectory = Path.Join(tempDirectory, "SAFE");
+            Directory.CreateDirectory(allowedDirectory);
+            if (Directory.Exists(targetDirectory))
+                Assert.Skip("This test requires a case-sensitive file system.");
+            Directory.CreateDirectory(targetDirectory);
+            var targetPath = Path.Join(targetDirectory, "pet.yaml");
+            var linkPath = Path.Join(allowedDirectory, "linked.yaml");
+            await File.WriteAllTextAsync(targetPath, "type: object", TestContext.Current.CancellationToken);
+            link = CreateReferenceLink(linkPath, targetPath, "file");
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [Path.Join(allowedDirectory, "*")]);
+
+            await using var stream = await loader.LoadAsync(
+                new Uri(Path.Join(tempDirectory, "openapi.yaml")), new Uri(linkPath), TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    private static FileSystemInfo CreateReferenceLink(string linkPath, string targetPath, string linkKind)
+    {
+        if (linkKind == "junction")
+        {
+            if (!OperatingSystem.IsWindows())
+                Assert.Skip("Directory junctions are only supported on Windows.");
+            var startInfo = new ProcessStartInfo("cmd.exe")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            startInfo.ArgumentList.Add("/c");
+            startInfo.ArgumentList.Add("mklink");
+            startInfo.ArgumentList.Add("/J");
+            startInfo.ArgumentList.Add(linkPath);
+            startInfo.ArgumentList.Add(targetPath);
+            using var process = Process.Start(startInfo);
+            Assert.NotNull(process);
+            var output = process.StandardOutput.ReadToEnd();
+            var error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, $"Junction creation failed: {output}{error}");
+            return new DirectoryInfo(linkPath);
+        }
+        try
+        {
+            var relativeTarget = Path.GetRelativePath(Path.GetDirectoryName(linkPath)!, targetPath);
+            return linkKind == "file" ?
+                File.CreateSymbolicLink(linkPath, relativeTarget) :
+                Directory.CreateSymbolicLink(linkPath, relativeTarget);
+        }
+        catch (UnauthorizedAccessException ex) when (OperatingSystem.IsWindows())
+        {
+            Assert.Skip($"Symbolic link creation is not permitted: {ex.Message}");
+            throw;
+        }
+        catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xFFFF) == 1314)
+        {
+            Assert.Skip($"Symbolic link creation requires a privilege not held by this process: {ex.Message}");
+            throw;
+        }
+    }
+
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderDoesNotAuthorizeHttpReferencesWithLocalPathPatterns()
     {
@@ -687,17 +1011,27 @@ components:
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AllowedExternalOriginsValidateLocalReferencesDuringDocumentLoading(bool traversal)
+    [InlineData("plain")]
+    [InlineData("traversal")]
+    [InlineData("file")]
+    [InlineData("directory")]
+    public async Task AllowedExternalOriginsValidateLocalReferencesDuringDocumentLoading(string referenceKind)
     {
         var relativeDirectory = Path.GetRandomFileName();
         var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), relativeDirectory);
+        FileSystemInfo link = null;
         try
         {
             Directory.CreateDirectory(Path.Join(tempDirectory, "safe"));
-            var referencePath = traversal ? "safe/%2e%2e/outside.yaml" : "safe/pet.yaml";
-            var schemaPath = traversal ? Path.Join(tempDirectory, "outside.yaml") : Path.Join(tempDirectory, "safe", "pet.yaml");
+            Directory.CreateDirectory(Path.Join(tempDirectory, "outside"));
+            var referencePath = referenceKind switch
+            {
+                "traversal" => "safe/%2e%2e/outside/pet.yaml",
+                "directory" => "safe/linked/pet.yaml",
+                _ => "safe/pet.yaml",
+            };
+            var schemaPath = referenceKind == "plain" ?
+                Path.Join(tempDirectory, "safe", "pet.yaml") : Path.Join(tempDirectory, "outside", "pet.yaml");
             await File.WriteAllTextAsync(schemaPath, """
 openapi: 3.0.0
 info:
@@ -712,6 +1046,11 @@ components:
         marker:
           type: string
 """, TestContext.Current.CancellationToken);
+            if (referenceKind == "file")
+                link = CreateReferenceLink(Path.Join(tempDirectory, "safe", "pet.yaml"), schemaPath, "file");
+            else if (referenceKind == "directory")
+                link = CreateReferenceLink(Path.Join(tempDirectory, "safe", "linked"), Path.GetDirectoryName(schemaPath)!,
+                    OperatingSystem.IsWindows() ? "junction" : "directory");
             var config = new GenerationConfiguration
             {
                 OpenAPIFilePath = "openapi.yaml",
@@ -729,7 +1068,7 @@ components:
       $ref: '{{relativeDirectory}}/{{referencePath}}#/components/schemas/Pet'
 """);
             var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
-            if (traversal)
+            if (referenceKind != "plain")
             {
                 await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetDocumentFromStreamAsync(
                     input, config, cancellationToken: TestContext.Current.CancellationToken));
@@ -742,6 +1081,7 @@ components:
         }
         finally
         {
+            link?.Delete();
             if (Directory.Exists(tempDirectory))
                 Directory.Delete(tempDirectory, true);
         }

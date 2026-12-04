@@ -87,6 +87,8 @@ jobs:
         run: |
           dotnet test --project ./tests/Kiota.Builder.Tests/Kiota.Builder.Tests.csproj -c Release --filter-class "Kiota.Builder.Tests.SearchProviders.GitHub.Authentication.*"
           dotnet test --project ./tests/Kiota.Tests/Kiota.Tests.csproj -c Release --filter-class "Kiota.Tests.GitHubLogoutTests"
+      - name: Test local external reference validation
+        run: dotnet test --project ./tests/Kiota.Builder.Tests/Kiota.Builder.Tests.csproj -c Release --filter-class "Kiota.Builder.Tests.OpenApiExtensions.OpenApiDocumentDownloadServiceTests"
       - name: Publish ${{ matrix.os }}
         run: dotnet publish ./src/kiota/kiota.csproj -c Release -p:PublishSingleFile=true -o ./${{ matrix.os }} -f net10.0
 

@@ -120,69 +120,11 @@ public abstract class BaseApiConsumerConfiguration
     {
         try
         {
-            var fullPath = Path.GetFullPath(path);
-            var current = Path.GetPathRoot(fullPath) ?? throw new IOException("The output path has no filesystem root.");
-            var segments = new Stack<string>(Enumerable.Reverse(fullPath[current.Length..]
-                .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)));
-            var linkCount = 0;
-            while (segments.TryPop(out var segment))
-            {
-                if (segment == ".")
-                    continue;
-                if (segment == "..")
-                {
-                    current = Path.GetDirectoryName(current) ?? current;
-                    continue;
-                }
-                var next = Path.Join(current, segment);
-                FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
-                var target = info.LinkTarget;
-                if (target is null)
-                {
-                    current = useOnDiskCasing && info.Exists ? Path.Join(current, GetOnDiskName(current, segment)) : next;
-                    continue;
-                }
-                if (++linkCount > 40)
-                    throw new IOException("Too many symbolic links in the output path.");
-                if (OperatingSystem.IsWindows())
-                    target = info.ResolveLinkTarget(false)?.FullName ?? throw new IOException("The output path link could not be resolved.");
-                if (Path.IsPathRooted(target))
-                {
-                    current = Path.GetPathRoot(target) ?? throw new IOException("The output path link has no filesystem root.");
-                    target = target[current.Length..];
-                }
-                foreach (var targetSegment in Enumerable.Reverse(target.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)))
-                    segments.Push(targetSegment);
-            }
-            return Path.TrimEndingDirectorySeparator(current);
+            return FileSystemPathExtensions.ResolveFinalPath(path, useOnDiskCasing);
         }
         catch (IOException ex)
         {
             throw new InvalidOperationException("The output path could not be resolved and cannot be validated.", ex);
-        }
-    }
-    private static string GetOnDiskName(string directory, string name)
-    {
-        // the entry exists under the requested name, a single entry differing only by casing means a case-insensitive file system
-        try
-        {
-            string? match = null;
-            foreach (var entryName in Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName))
-            {
-                if (string.Equals(entryName, name, StringComparison.Ordinal))
-                    return name;
-                if (string.Equals(entryName, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (match is not null)
-                        return name;
-                    match = entryName;
-                }
-            }
-            return match ?? name;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return name;
         }
     }
     private static bool IsRootedPath(string path)

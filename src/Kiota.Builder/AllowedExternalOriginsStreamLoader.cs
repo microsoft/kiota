@@ -57,7 +57,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         if (!(localPath is null ? IsAllowedUri(targetUri) : IsAllowedLocalPath(localPath)))
             throw new InvalidOperationException($"The external reference {targetUri} is not allowed. Add it to --allowed-external-origins to load it.");
         if (localPath is not null)
-            return Task.FromResult<Stream>(File.OpenRead(localPath));
+            return Task.FromResult<Stream>(OpenAllowedLocalFile(localPath, targetUri));
         if (IsHttpUri(targetUri) && (uri.IsAbsoluteUri || baseUrl is null || !OpenApiConstants.BaseRegistryUri.Equals(baseUrl.AbsoluteUri, StringComparison.Ordinal)))
             return LoadFromHttpAsync(targetUri, cancellationToken);
         return base.LoadAsync(baseUrl!, uri, cancellationToken);
@@ -154,6 +154,29 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         return allowedExternalOrigins.Any(allowedOrigin =>
             allowedOrigin.Equals("*", StringComparison.Ordinal) ||
             Matches(NormalizeAllowedPath(allowedOrigin), localPath));
+    }
+
+    private FileStream OpenAllowedLocalFile(string localPath, Uri targetUri)
+    {
+        if (allowedExternalOrigins.Contains("*"))
+            return File.OpenRead(localPath);
+        // Resolving links in an allowlist entry would implicitly authorize their targets.
+        var allowedPaths = allowedExternalOrigins.Select(NormalizeAllowedPath).ToArray();
+        var stream = File.OpenRead(localPath);
+        try
+        {
+            // Validate the opened handle before exposing any bytes, including when a link changed during opening.
+            var openedPath = FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle);
+            var isAllowed = allowedPaths.Any(pattern => Matches(pattern, openedPath));
+            if (!isAllowed)
+                throw new InvalidOperationException($"The external reference {targetUri} resolves to a file that is not allowed. Add its target to --allowed-external-origins to load it.");
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     private bool IsAllowedUri(Uri targetUri)
@@ -286,6 +309,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         return $"^{Regex.Escape(authority).Replace("\\*", AuthorityWildcardExpression, StringComparison.Ordinal)}{Regex.Escape(remainder).Replace("\\*", ".*", StringComparison.Ordinal)}$";
     }
 
+    // Local paths intentionally retain case-insensitive allowlist matching, even on case-sensitive filesystems.
     private static bool Matches(string pattern, string candidate)
     {
         return pattern.Contains('*', StringComparison.Ordinal) ?

@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
+- Local external references are checked against `--allowed-external-origins` using the opened file's final filesystem path, including symbolic links and directory junctions.
 
 ## [1.39.0] - 2026-11-17
 
