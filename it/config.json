@@ -480,6 +480,10 @@
       {
         "Language": "typescript",
         "Rationale": "Graph Beta generation for TypeScript currently fails due to a known issue, https://github.com/microsoft/kiota/issues/7409"
+      },
+      {
+        "Language": "ruby",
+        "Rationale": "Graph beta generation for Ruby currently fails due to known issue.https://github.com/microsoft/kiota/issues/8694"
       }
     ]
   }
