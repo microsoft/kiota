@@ -837,12 +837,43 @@ components:
             link.Delete();
             link = CreateReferenceLink(linkPath, replacementPath, "file");
 
+            Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(replacementPath),
+                FileSystemPathExtensions.ResolveFinalPath(stream.Name));
             Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(originalPath),
                 FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle));
+            using var reader = new StreamReader(stream);
+            Assert.Equal("type: object", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
         }
         finally
         {
             link?.Delete();
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenedExternalReferencePathPreservesUnicodeAndLongPaths(bool useLongPath)
+    {
+        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var targetDirectory = tempDirectory;
+            if (useLongPath)
+                for (var i = 0; i < 7; i++)
+                    targetDirectory = Path.Join(targetDirectory, new string('a', 80));
+            Directory.CreateDirectory(targetDirectory);
+            var path = Path.Join(targetDirectory, "pet-\u732b.yaml");
+            await File.WriteAllTextAsync(path, "type: object", TestContext.Current.CancellationToken);
+            await using var stream = File.OpenRead(path);
+
+            Assert.Equal(FileSystemPathExtensions.ResolveFinalPath(path),
+                FileSystemPathExtensions.GetOpenedFilePath(stream.SafeFileHandle));
+        }
+        finally
+        {
             if (Directory.Exists(tempDirectory))
                 Directory.Delete(tempDirectory, true);
         }

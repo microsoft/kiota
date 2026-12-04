@@ -10,7 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Kiota.Builder.Extensions;
 
-internal static class FileSystemPathExtensions
+internal static partial class FileSystemPathExtensions
 {
     internal static string ResolveFinalPath(string path, bool useOnDiskCasing = false)
     {
@@ -53,7 +53,8 @@ internal static class FileSystemPathExtensions
 
     internal static string GetOpenedFilePath(SafeFileHandle handle)
     {
-        // Windows/macOS require native APIs to resolve an opened handle without looking up its original path again.
+        // FileStream.Name retains the opening pathname; resolving it again can follow a replacement link.
+        // Windows/macOS need native handle queries; Linux exposes the opened file through procfs.
         if (OperatingSystem.IsWindows())
             return GetWindowsOpenedFilePath(handle);
         if (OperatingSystem.IsLinux())
@@ -65,6 +66,8 @@ internal static class FileSystemPathExtensions
         }
         if (OperatingSystem.IsMacOS())
         {
+            // macOS /dev/fd entries duplicate descriptors; they are not pathname symlinks like Linux procfs.
+            // https://keith.github.io/xcode-man-pages/fd.4.html
             var buffer = new byte[1024];
             const int GetPath = 50;
             var result = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ?
@@ -83,6 +86,7 @@ internal static class FileSystemPathExtensions
     [SupportedOSPlatform("windows")]
     private static string GetWindowsOpenedFilePath(SafeFileHandle handle)
     {
+        // There is no managed equivalent for querying the final path of an already-open Windows handle.
         var buffer = new char[512];
         var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, 0);
         if (length >= buffer.Length)
@@ -123,21 +127,21 @@ internal static class FileSystemPathExtensions
         }
     }
 
-    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [SupportedOSPlatform("windows")]
-    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, [Out] char[] path, uint pathLength, uint flags);
+    private static partial uint GetFinalPathNameByHandle(SafeFileHandle handle, [Out] char[] path, uint pathLength, uint flags);
 
-    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    [LibraryImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     [SupportedOSPlatform("macos")]
-    private static extern int GetMacFilePath(SafeFileHandle handle, int command, [Out] byte[] path);
+    private static partial int GetMacFilePath(SafeFileHandle handle, int command, [Out] byte[] path);
 
     // Darwin ARM64 passes varargs on the stack. Occupy x2-x7 so the pointer is the first stack argument.
     // https://github.com/dotnet/runtime/issues/48752
-    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    [LibraryImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     [SupportedOSPlatform("macos")]
-    private static extern int GetMacArm64FilePath(SafeFileHandle handle, int command,
+    private static partial int GetMacArm64FilePath(SafeFileHandle handle, int command,
         long x2, long x3, long x4, long x5, long x6, long x7, [Out] byte[] path);
 }

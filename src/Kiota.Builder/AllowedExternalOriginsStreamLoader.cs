@@ -309,6 +309,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         return $"^{Regex.Escape(authority).Replace("\\*", AuthorityWildcardExpression, StringComparison.Ordinal)}{Regex.Escape(remainder).Replace("\\*", ".*", StringComparison.Ordinal)}$";
     }
 
+    // Local paths intentionally retain case-insensitive allowlist matching, even on case-sensitive filesystems.
     private static bool Matches(string pattern, string candidate)
     {
         return pattern.Contains('*', StringComparison.Ordinal) ?
