@@ -94,7 +94,7 @@ hpack==4.2.0 ; python_full_version >= '3.6.1'
 
 httpcore==1.0.9 ; python_version >= '3.7'
 
-httpx[http2]==0.28.1
+httpx[http2]==0.29.0
 
 hyperframe==6.1.0 ; python_full_version >= '3.6.1'
 
