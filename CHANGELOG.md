@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.
+- Python: avoid querying empty discriminator child node when deserializing undiscriminated union models. Fixes [#6868](https://github.com/microsoft/kiota/issues/6868).
 
 ## [1.39.0] - 2026-11-17
 
