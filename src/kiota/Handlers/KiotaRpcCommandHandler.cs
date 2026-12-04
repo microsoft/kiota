@@ -61,9 +61,11 @@ internal class KiotaRpcCommandHandler : AsynchronousCommandLineAction
     private static async Task RespondToRpcRequestsAsync(Stream stream, int clientId)
     {
         await Console.Error.WriteLineAsync($"Connection request #{clientId} received. Spinning off an async Task to cater to requests.");
-        using var jsonRpc = JsonRpc.Attach(stream, new Server());
+        using var jsonRpc = CreateRpcConnection(stream);
         await Console.Error.WriteLineAsync($"JSON-RPC listener attached to #{clientId}. Waiting for requests...");
         await jsonRpc.Completion;
         await Console.Error.WriteLineAsync($"Connection #{clientId} terminated.");
     }
+
+    internal static JsonRpc CreateRpcConnection(Stream stream) => JsonRpc.Attach(stream, new Server());
 }

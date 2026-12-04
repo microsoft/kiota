@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.WorkspaceManagement;
@@ -15,6 +16,47 @@ namespace Kiota.Builder.Tests.WorkspaceManagement;
 [Collection(nameof(WorkspaceConfigurationStorageServiceTestsCollection))]
 public sealed class WorkspaceConfigurationStorageServiceTests : IDisposable
 {
+    [Fact]
+    public async Task IgnoresTypeMetadataWhenLoadingWorkspaceAsync()
+    {
+        await WriteWorkspaceConfigurationAsync("""
+        {
+          "$type": "Unexpected.Workspace, Unavailable.Assembly",
+          "version": "1.0.0",
+          "clients": {
+            "SafeClient": {
+              "$type": "Unexpected.Client, Unavailable.Assembly",
+              "outputPath": "./client"
+            }
+          },
+          "plugins": {
+            "SafePlugin": {
+              "$type": "Unexpected.Plugin, Unavailable.Assembly",
+              "outputPath": "./plugin"
+            }
+          }
+        }
+        """);
+
+        var (configuration, manifest) = await new WorkspaceConfigurationStorageService(tempPath).GetWorkspaceConfigurationAsync(TestContext.Current.CancellationToken);
+
+        Assert.IsType<WorkspaceConfiguration>(configuration);
+        Assert.Equal("./client", Assert.IsType<ApiClientConfiguration>(Assert.Single(configuration.Clients).Value).OutputPath);
+        Assert.Equal("./plugin", Assert.IsType<ApiPluginConfiguration>(Assert.Single(configuration.Plugins).Value).OutputPath);
+        Assert.Null(manifest);
+    }
+
+    [Theory]
+    [InlineData("""{"clients":[]}""")]
+    [InlineData("""{"clients":{"SafeClient":{"outputPath":{"$type":"Unexpected.Type, Unavailable.Assembly"}}}}""")]
+    [InlineData("""{"plugins":{"SafePlugin":[]}}""")]
+    public async Task RejectsIncompatibleWorkspaceShapesAsync(string payload)
+    {
+        await WriteWorkspaceConfigurationAsync(payload);
+
+        await Assert.ThrowsAsync<JsonException>(() => new WorkspaceConfigurationStorageService(tempPath).GetWorkspaceConfigurationAsync(TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task DefensiveProgrammingAsync()
     {
