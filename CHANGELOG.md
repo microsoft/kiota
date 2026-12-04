@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fixed relative external references resolving from the parent directory instead of the OpenAPI document's directory.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.
 
