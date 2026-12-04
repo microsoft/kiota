@@ -489,9 +489,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderAllowsFullLocalPaths()
     {
         var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
-        var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
             using var httpClient = new HttpClient(new ResponseHandler());
@@ -515,9 +517,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderAllowsWildcardFileUris()
     {
         var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        var schemaPath = Path.Join(tempDirectory, "schemas", "pet.yaml");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var schemaPath = Path.Join(tempDirectory, "schemas", "pet.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
             using var httpClient = new HttpClient(new ResponseHandler());
@@ -623,9 +627,11 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderLoadsCanonicalLocalPaths(string referencePath, string fileName)
     {
         var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        var allowedDirectory = Path.Join(tempDirectory, "safe");
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var allowedDirectory = Path.Join(tempDirectory, "safe");
             Directory.CreateDirectory(allowedDirectory);
             var schemaPath = Path.Join(allowedDirectory, fileName);
             await File.WriteAllTextAsync(schemaPath, "type: object", TestContext.Current.CancellationToken);
@@ -687,11 +693,13 @@ components:
     public async Task AllowedExternalOriginsStreamLoaderValidatesLinkTargets(string linkKind, bool targetIsAllowed, bool useFileUriPattern)
     {
         var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        var allowedDirectory = Path.Join(tempDirectory, "safe");
-        var targetDirectory = Path.Join(tempDirectory, targetIsAllowed ? "safe" : "outside");
         FileSystemInfo link = null;
         try
         {
+            Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
+            var allowedDirectory = Path.Join(tempDirectory, "safe");
+            var targetDirectory = Path.Join(tempDirectory, targetIsAllowed ? "safe" : "outside");
             Directory.CreateDirectory(allowedDirectory);
             Directory.CreateDirectory(Path.Join(targetDirectory, "models"));
             var targetPath = Path.Join(targetDirectory, "models", "pet.yaml");
@@ -739,6 +747,7 @@ components:
         try
         {
             Directory.CreateDirectory(tempDirectory);
+            tempDirectory = FileSystemPathExtensions.ResolveFinalPath(tempDirectory);
             var targetPath = Path.Join(tempDirectory, "pet.yaml");
             var linkPath = Path.Join(tempDirectory, "linked.yaml");
             await File.WriteAllTextAsync(targetPath, "type: object", TestContext.Current.CancellationToken);
