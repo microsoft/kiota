@@ -154,10 +154,9 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
                 !string.IsNullOrEmpty(fileExtension) &&
                 !fileExtension.Equals(defaultExtension, StringComparison.OrdinalIgnoreCase))
                 configuration.OutputPath = configuration.OutputPath[..^defaultExtension.Length] + fileExtension;
-            if (Path.IsPathFullyQualified(configuration.OutputPath))
-                path = configuration.OutputPath;
-            else
-                path = Path.GetFullPath(configuration.OutputPath);
+            path = Path.IsPathFullyQualified(configuration.OutputPath)
+                ? configuration.OutputPath
+                : Path.GetFullPath(configuration.OutputPath);
             if (string.IsNullOrEmpty(Path.GetFileName(path)))
             {
                 logger.LogCritical("The output path does not contain a file name: {path}", path);
