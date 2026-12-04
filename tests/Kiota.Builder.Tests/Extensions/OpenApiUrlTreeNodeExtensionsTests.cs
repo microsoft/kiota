@@ -1305,6 +1305,54 @@ public sealed class OpenApiUrlTreeNodeExtensionsTests : IDisposable
         return null;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PreservesOptionalQueryParameterRequiredBySibling(bool requiredFirst)
+    {
+        var required = new OpenApiOperation
+        {
+            Parameters = [new OpenApiParameter
+            {
+                Name = "lockId", In = ParameterLocation.Query, Required = true,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" },
+            }],
+        };
+        var optional = new OpenApiOperation
+        {
+            Parameters = [
+                new OpenApiParameter
+                {
+                    Name = "lockId", In = ParameterLocation.Query,
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" },
+                },
+                new OpenApiParameter
+                {
+                    Name = "revision", In = ParameterLocation.Query,
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.Integer },
+                },
+            ],
+        };
+        var operations = new Dictionary<HttpMethod, OpenApiOperation>();
+        if (requiredFirst)
+            operations.Add(HttpMethod.Delete, required);
+        operations.Add(HttpMethod.Get, optional);
+        if (!requiredFirst)
+            operations.Add(HttpMethod.Delete, required);
+        var doc = new OpenApiDocument
+        {
+            Paths = new OpenApiPaths
+            {
+                ["/resource"] = new OpenApiPathItem { Operations = operations },
+            }
+        };
+        var node = OpenApiUrlTreeNode.Create(doc, Label).Children.Single().Value;
+
+        Assert.Equal("{+baseurl}/resource{?lockId*,revision*}", node.GetUrlTemplateForPathItem());
+        Assert.Equal("{+baseurl}/resource{?lockId*,revision*}", node.GetUrlTemplate(HttpMethod.Get));
+        Assert.Equal("{+baseurl}/resource?lockId={lockId}", node.GetUrlTemplate(HttpMethod.Delete));
+    }
+
     // Tests for GetUrlTemplateForPathItem (issue #7292)
 
     [Fact]

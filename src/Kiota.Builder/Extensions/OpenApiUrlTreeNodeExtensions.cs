@@ -239,10 +239,11 @@ public static partial class OpenApiUrlTreeNodeExtensions
 
     private static IOpenApiParameter[] GetParameters(this IOpenApiPathItem pathItem, HttpMethod? operationType = null)
     {
-        var operationQueryParameters = (operationType, pathItem.Operations is { Count: > 0 }) switch
+        IEnumerable<IOpenApiParameter> operationQueryParameters = (operationType, pathItem.Operations is { Count: > 0 }) switch
         {
             (HttpMethod ot, _) when pathItem.Operations!.TryGetValue(ot, out var operation) && operation.Parameters is not null => operation.Parameters,
-            (null, true) => pathItem.Operations!.SelectMany(static x => x.Value.Parameters ?? Enumerable.Empty<IOpenApiParameter>()).Where(static x => x.In == ParameterLocation.Query),
+            // Preserve optional declarations before deduplicating shared names across operations.
+            (null, true) => pathItem.Operations!.SelectMany(static x => x.Value.Parameters ?? Enumerable.Empty<IOpenApiParameter>()).Where(static x => x.In == ParameterLocation.Query).OrderBy(static x => x.Required),
             _ => [],
         };
         return (pathItem.Parameters ?? Enumerable.Empty<IOpenApiParameter>())
