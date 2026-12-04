@@ -473,12 +473,15 @@ public sealed partial class KiotaBuilderTests
     [InlineData("""{"taggedFiles":{"type":"array","items":{"type":"string","format":"binary","enum":["seed"]}},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
     [InlineData("""{"resume":{"type":"string","format":"binary"},"files":{"type":"array","items":{"type":"string","format":"binary","enum":["seed"]}}}""")]
     [InlineData("""{"resume":{"type":"string","format":"binary"},"files":{"type":"array","items":{"$ref":"#/components/schemas/BinarySeed"}}}""")]
-    public async Task KeepsMultipartBodyFallbackForBinaryEnumSchemasAsync(string propertiesJson)
+    [InlineData("""{"resume":{"type":"string","format":"binary","allOf":[{"type":"string","minLength":1},{"type":"string","maxLength":1024}]},"files":{"type":"array","items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"files":{"type":"array","allOf":[{"type":"array","minItems":1},{"type":"array","maxItems":4}],"items":{"type":"string","format":"binary"}}}""")]
+    [InlineData("""{"files":{"type":"array","items":{"type":"string","format":"binary","allOf":[{"type":"string","minLength":1},{"type":"string","maxLength":1024}]}}}""")]
+    public async Task KeepsMultipartBodyFallbackForNonFlatBinarySchemasAsync(string propertiesJson)
     {
         var description = """
         {
           "openapi": "3.1.0",
-          "info": { "title": "Multipart enum API", "version": "1.0.0" },
+          "info": { "title": "Multipart fallback API", "version": "1.0.0" },
           "paths": {
             "/forms": {
               "post": {

@@ -1713,26 +1713,29 @@ public partial class KiotaBuilder
 
     private static bool HasBinaryFileCollection(IOpenApiSchema schema)
     {
+        static bool HasComposition(IOpenApiSchema candidate) =>
+            candidate.AllOf is { Count: > 0 } ||
+            candidate.AnyOf is { Count: > 0 } ||
+            candidate.OneOf is { Count: > 0 };
+
         if (schema.Properties?.Values is not { } properties ||
             schema.AdditionalPropertiesAllowed ||
             schema.AdditionalProperties is not null ||
-            schema.AllOf is { Count: > 0 } ||
-            schema.AnyOf is { Count: > 0 } ||
-            schema.OneOf is { Count: > 0 })
+            HasComposition(schema))
             return false;
 
         static bool IsBinaryFile(IOpenApiSchema property) =>
+            !HasComposition(property) &&
             !property.IsEnum() &&
             (property.Type is JsonSchemaType.String or (JsonSchemaType.String | JsonSchemaType.Null)) &&
             string.Equals(property.Format, "binary", StringComparison.OrdinalIgnoreCase);
 
         static bool IsBinaryFileCollection(IOpenApiSchema property) =>
+            !HasComposition(property) &&
             !property.IsEnum() &&
             (property.Type is JsonSchemaType.Array or (JsonSchemaType.Array | JsonSchemaType.Null)) &&
             property.Items is { } items &&
-            !items.IsEnum() &&
-            (items.Type is JsonSchemaType.String or (JsonSchemaType.String | JsonSchemaType.Null)) &&
-            string.Equals(items.Format, "binary", StringComparison.OrdinalIgnoreCase);
+            IsBinaryFile(items);
 
         // Binary property defaults cannot be emitted as byte-array initializers, including on read-only properties.
         if (properties.Any(property => property.Default is not null &&
