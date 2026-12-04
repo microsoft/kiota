@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -269,6 +270,60 @@ public sealed class PluginAdaptiveCardSecurityTests : IDisposable
             else
                 Directory.Delete(link);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacesOnlySingleLinkAdaptiveCardDestinationsAsync(bool hardLinked)
+    {
+        var configuration = CreateConfiguration();
+        var directory = Directory.CreateDirectory(Path.Combine(configuration.OutputPath, "adaptiveCards")).FullName;
+        var destination = Path.Combine(directory, "widgets_get.json");
+        var original = Path.Combine(workingDirectory, "original.json");
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(hardLinked ? original : destination, "original content", cancellationToken);
+        if (hardLinked)
+            await CreateHardLinkAsync(destination, original);
+
+        var service = CreateService("widgets_get", configuration);
+        if (hardLinked)
+        {
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GenerateManifestAsync(cancellationToken));
+            Assert.Contains("hard-linked", exception.Message, StringComparison.Ordinal);
+            Assert.Equal("original content", await File.ReadAllTextAsync(original, cancellationToken));
+            Assert.Equal("original content", await File.ReadAllTextAsync(destination, cancellationToken));
+        }
+        else
+        {
+            await service.GenerateManifestAsync(cancellationToken);
+            using var card = JsonDocument.Parse(await File.ReadAllTextAsync(destination, cancellationToken));
+            Assert.Equal("AdaptiveCard", card.RootElement.GetProperty("type").GetString());
+        }
+        Assert.Equal(destination, Assert.Single(Directory.GetFiles(directory)));
+    }
+
+    private static async Task CreateHardLinkAsync(string destination, string original)
+    {
+        var startInfo = new ProcessStartInfo { UseShellExecute = false };
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-Command");
+            startInfo.ArgumentList.Add($"New-Item -ItemType HardLink -Path '{destination.Replace("'", "''", StringComparison.Ordinal)}' -Target '{original.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction Stop | Out-Null");
+        }
+        else
+        {
+            startInfo.FileName = "ln";
+            startInfo.ArgumentList.Add(original);
+            startInfo.ArgumentList.Add(destination);
+        }
+        using var process = Process.Start(startInfo);
+        Assert.NotNull(process);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, process.ExitCode);
     }
 
     private GenerationConfiguration CreateConfiguration() => new()

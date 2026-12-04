@@ -68,6 +68,7 @@ precedence over derived IDs; if two supplied IDs conflict, generation reports bo
 Automatically generated adaptive-card templates are written beneath the plugin output directory.
 Before writing a template, Kiota validates its manifest file reference and destination, including
 symbolic links and junctions, and rejects destinations that escape the output directory.
+Existing hard-linked template files are rejected without modifying either name.
 
 ## End-to-end experience
 
