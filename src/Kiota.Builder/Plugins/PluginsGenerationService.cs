@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
 using Kiota.Builder.OpenApiExtensions;
+using Kiota.Builder.WorkspaceManagement;
 using Microsoft.DeclarativeAgents.Manifest;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
@@ -1365,11 +1366,15 @@ public partial class PluginsGenerationService
 
         string functionName = openApiOperation.OperationId;
         string fileName = $"{functionName}.json";
-        string staticTemplateJson = $"{{\"file\": \"./adaptiveCards/{fileName}\"}}";
+        string templateReference = $"./adaptiveCards/{fileName}";
+        if (!ExtensionResponseSemanticsStaticTemplate.IsSafeFileReference(templateReference))
+        {
+            throw new InvalidOperationException("The generated adaptive card template must reference a file within the plugin output directory.");
+        }
         try
         {
             WriteAdaptiveCardTemplate(configuration, fileName, logger);
-            using JsonDocument doc = JsonDocument.Parse(staticTemplateJson);
+            using JsonDocument doc = JsonDocument.Parse(new JsonObject { ["file"] = templateReference }.ToJsonString());
             JsonElement staticTemplate = doc.RootElement.Clone();
             return new ResponseSemantics()
             {
@@ -1386,7 +1391,9 @@ public partial class PluginsGenerationService
 
     private static void WriteAdaptiveCardTemplate(GenerationConfiguration configuration, string fileName, ILogger<KiotaBuilder> logger)
     {
-        var adaptiveCardOutputPath = Path.Combine(configuration.OutputPath, "adaptiveCards", fileName);
+        var relativePath = Path.Combine("adaptiveCards", fileName);
+        BaseApiConsumerConfiguration.ValidateOutputPath(relativePath, configuration.OutputPath);
+        var adaptiveCardOutputPath = Path.Combine(configuration.OutputPath, relativePath);
         new AdaptiveCardTemplate(logger).Write(adaptiveCardOutputPath);
     }
 }
