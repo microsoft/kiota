@@ -58,6 +58,17 @@ We will provide plugins commands:
 * [kiota plugin generate](../cli/plugin-generate.md)
 * [kiota plugin remove](../cli/plugin-remove.md)
 
+### Generated adaptive cards
+
+When an operation has no operation ID, Kiota derives one from its path and HTTP method.
+Both supplied and derived operation IDs are normalized to ASCII letters, digits, and underscores.
+Kiota compares the normalized IDs without regard to case. If derived IDs collide, Kiota assigns
+numeric suffixes in path and HTTP method order, skipping IDs already in use. Supplied IDs take
+precedence over derived IDs; if two supplied IDs conflict, generation reports both operations.
+Automatically generated adaptive-card templates are written beneath the plugin output directory.
+Before writing a template, Kiota validates its manifest file reference and destination, including
+symbolic links and junctions, and rejects destinations that escape the output directory.
+Existing hard-linked template files are rejected without modifying either name.
 
 ## End-to-end experience
 
