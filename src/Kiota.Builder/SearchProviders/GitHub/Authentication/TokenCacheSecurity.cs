@@ -53,7 +53,7 @@ internal static class TokenCacheSecurity
         {
             if (createIfMissing)
                 Directory.CreateDirectory(path, DirectoryMode);
-            ValidateUnix(GetUnixStatus(path), true, privateDirectory);
+            ValidateUnix(GetUnixStatusWithAcl(path), true, privateDirectory);
         }
         else
             throw new PlatformNotSupportedException("Private credential storage is not supported on this platform.");
@@ -71,7 +71,7 @@ internal static class TokenCacheSecurity
         if (OperatingSystem.IsWindows())
             ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), true);
         else
-            ValidateUnix(GetUnixStatus(path), false, true);
+            ValidateUnix(GetUnixStatusWithAcl(path), false, true);
     }
 
     internal static FileStream CreateFile(string path)
@@ -188,6 +188,16 @@ internal static class TokenCacheSecurity
 
     private readonly record struct UnixStatus(uint UserId, int Mode, uint LinkCount);
 
+    internal static uint GetUnixFileLinkCount(string path) => GetUnixStatus(path).LinkCount;
+
+    private static UnixStatus GetUnixStatusWithAcl(string path)
+    {
+        var status = GetUnixStatus(path);
+        if (OperatingSystem.IsMacOS())
+            ValidateMacAcl(MacGetAcl(path, 0x100));
+        return status;
+    }
+
     private static UnixStatus GetUnixStatus(string path)
     {
         if (OperatingSystem.IsLinux())
@@ -198,7 +208,6 @@ internal static class TokenCacheSecurity
                 MacLStat64(path, out var status) : MacLStat(path, out status);
             if (result != 0)
                 throw new IOException("Unable to validate credential cache ownership.", new Win32Exception(Marshal.GetLastPInvokeError()));
-            ValidateMacAcl(MacGetAcl(path, 0x100));
             return new(status.UserId, status.Mode, status.LinkCount);
         }
         throw new PlatformNotSupportedException();
