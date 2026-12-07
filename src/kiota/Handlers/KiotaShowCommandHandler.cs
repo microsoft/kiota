@@ -13,6 +13,8 @@ namespace kiota.Handlers;
 
 internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
 {
+    public required Option<bool> YesOption { get; init; }
+    internal SpecDownloadConfirmation DownloadConfirmation { get; init; } = new();
     private readonly KeyValuePair<string, object?>[] _commonTags =
     [
         new(TelemetryLabels.TagCommandName, "show"),
@@ -112,6 +114,9 @@ internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
             }
             if (!string.IsNullOrEmpty(searchResultDescription))
             {
+                if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest) && !string.IsNullOrEmpty(searchTerm) &&
+                    !await DownloadConfirmation.ConfirmAsync(new Uri(searchResultDescription), parseResult.GetValue(YesOption), cancellationToken).ConfigureAwait(false))
+                    return 1;
                 openapi = searchResultDescription;
             }
             if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest))
