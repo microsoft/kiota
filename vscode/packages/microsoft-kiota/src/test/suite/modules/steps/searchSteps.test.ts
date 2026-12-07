@@ -40,14 +40,16 @@ suite('Search result description', () => {
   const normalizedUrls = [
     ['HTTPS://EXAMPLE.COM/Specs/OpenAPI.yaml', 'https://example.com/Specs/OpenAPI.yaml'],
     ['HTTPS://B\u00dcCHER.Example:443/Specs/%2fOpenAPI.yaml?Key=A%2FB&Other=x+y#Section',
-      'https://xn--bcher-kva.example:443/Specs/%2fOpenAPI.yaml?Key=A%2FB&Other=x+y#Section'],
+      'https://xn--bcher-kva.example/Specs/%2fOpenAPI.yaml?Key=A%2FB&Other=x+y#Section'],
     ['HTTP://[2001:DB8::1]:8080/Specs?Case=Keep#Fragment', 'http://[2001:db8::1]:8080/Specs?Case=Keep#Fragment'],
-    ['https://EXAMPLE.COM', 'https://example.com'],
-    ['https://EXAMPLE.COM/a/../Specs?Key=Value', 'https://example.com/a/../Specs?Key=Value']
+    ['https://EXAMPLE.COM', 'https://example.com/'],
+    ['https://EXAMPLE.COM/a/../Specs?Key=Value', 'https://example.com/Specs?Key=Value'],
+    ['https://example.com\\@other.example/spec', 'https://example.com/@other.example/spec'],
+    ['https://example.com/\nspec', 'https://example.com/spec']
   ];
 
   for (const [original, displayed] of normalizedUrls) {
-    test(`normalizes only scheme and host in ${original}`, async () => {
+    test(`canonicalizes the displayed URL in ${JSON.stringify(original)}`, async () => {
       const item = await pickResult(original);
       assert.strictEqual(item.description, `API description - ${displayed}`);
     });
@@ -65,8 +67,7 @@ suite('Search result description', () => {
     assert.strictEqual(item.description, 'https://example.com/openapi.yaml');
   });
 
-  for (const invalidUrl of ['not a URL', 'https://', 'https://example.com:99999/spec',
-    'https://example.com\\@other.example/spec', 'https://example.com/\nspec', 'command:workbench.action.files.openFile']) {
+  for (const invalidUrl of ['not a URL', 'https://', 'https://example.com:99999/spec', 'command:workbench.action.files.openFile']) {
     test(`marks an invalid URL explicitly (${JSON.stringify(invalidUrl)})`, async () => {
       const item = await pickResult(invalidUrl);
       assert.strictEqual(item.description, `API description - ${l10n.t('Invalid OAS URL')}`);

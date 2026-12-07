@@ -29,16 +29,14 @@ function getSearchResultDescription(description: string, descriptionUrl?: string
   }
 
   let urlDescription = l10n.t('Invalid OAS URL');
-  const parts = /^(https?):\/\/((?:[^/?#\\]*@)?)(\[[^\]]+\]|[^/?#:\\]+)(:\d+)?([/?#].*)?$/i.exec(descriptionUrl);
-  if (parts && !/[\u0000-\u0020\u007f\\]/.test(descriptionUrl)) {
-    try {
-      const url = new URL(descriptionUrl);
-      // Only normalize the scheme and hostname; keep the original port and URL suffix.
-      urlDescription = `${url.protocol}//${parts[2]}${url.hostname}${parts[4] ?? ''}${parts[5] ?? ''}`;
-    } catch (error) {
-      if (!(error instanceof TypeError)) {
-        throw error;
-      }
+  try {
+    const url = new URL(descriptionUrl);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      urlDescription = url.href;
+    }
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error;
     }
   }
 
