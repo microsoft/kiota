@@ -43,6 +43,34 @@ public class SpecDownloadCommandTests
     }
 
     [Theory]
+    [InlineData("y\n", false, false, true)]
+    [InlineData("n\n", false, false, false)]
+    [InlineData("", true, false, false)]
+    [InlineData("", true, true, true)]
+    public async Task ShowConfirmsRewrittenApisGuruDestinationAsync(string input, bool redirected, bool assumeYes, bool accepted)
+    {
+        var path = $"{Guid.NewGuid():N}/openapi.json";
+        using var fixture = new CommandFixture(input, redirected)
+        {
+            SearchKey = "github::test/repo",
+            SearchDescriptionUrl = new Uri($"https://api.apis.guru/{path}"),
+            Destination = new Uri($"https://raw.githubusercontent.com/APIs-guru/openapi-directory/gh-pages/{path}"),
+        };
+        var root = fixture.CreateRoot(false);
+        var arguments = fixture.Arguments(false);
+        if (assumeYes)
+            arguments.Add("--yes");
+        Assert.Equal(accepted ? 0 : 1, await root.Parse(arguments.ToArray()).InvokeAsync(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(1, fixture.SearchCount);
+        Assert.Contains(fixture.Destination.AbsoluteUri, fixture.Error.ToString());
+        Assert.DoesNotContain("https://api.apis.guru/", fixture.Error.ToString());
+        if (accepted)
+            Assert.Equal([fixture.Destination], fixture.Requests);
+        else
+            Assert.Empty(fixture.Requests);
+    }
+
+    [Theory]
     [InlineData(false, "n\n", false)]
     [InlineData(true, "n\n", false)]
     [InlineData(false, "", false)]
@@ -139,7 +167,12 @@ public class SpecDownloadCommandTests
         internal const string Specification = """
             {"openapi":"3.0.3","info":{"title":"Consent Test","version":"1.0"},"paths":{"/pets":{"get":{"responses":{"200":{"description":"OK"}}}}}}
             """;
-        internal Uri Destination { get; } = new($"https://spec.example/{Guid.NewGuid():N}/openapi.json");
+        internal Uri Destination { get; init; } = new($"https://spec.example/{Guid.NewGuid():N}/openapi.json");
+        internal Uri SearchDescriptionUrl
+        {
+            get; init;
+        }
+        internal string SearchKey { get; init; } = "test::selected";
         internal string OutputDirectory { get; } = Path.Combine(Path.GetTempPath(), $"kiota-consent-{Guid.NewGuid():N}");
         internal string OutputPath => Path.Combine(OutputDirectory, "openapi.json");
         internal StringWriter Error { get; } = new(CultureInfo.InvariantCulture);
@@ -162,8 +195,8 @@ public class SpecDownloadCommandTests
         }
 
         internal List<string> Arguments(bool download) => download
-            ? ["download", "test::selected", "--output", OutputPath]
-            : ["show", "--search-key", "test::selected", "--clear-cache"];
+            ? ["download", SearchKey, "--output", OutputPath]
+            : ["show", "--search-key", SearchKey, "--clear-cache"];
 
         internal RootCommand CreateRoot(bool download)
         {
@@ -223,7 +256,7 @@ public class SpecDownloadCommandTests
             return Task.FromResult<IDictionary<string, SearchResult>>(new Dictionary<string, SearchResult>
             {
                 ["test::other"] = new("Wrong result", "", null, new Uri("https://wrong.example/openapi.json"), []),
-                ["test::selected"] = new("Selected result", "", new Uri("https://service.example"), Destination, []),
+                [SearchKey] = new("Selected result", "", new Uri("https://service.example"), SearchDescriptionUrl ?? Destination, []),
             });
         }
 

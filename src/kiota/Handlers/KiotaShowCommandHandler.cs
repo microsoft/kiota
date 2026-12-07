@@ -5,6 +5,7 @@ using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.SearchProviders.APIsGuru;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
@@ -117,9 +118,13 @@ internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
             }
             if (!string.IsNullOrEmpty(searchResultDescription))
             {
-                if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest) && !string.IsNullOrEmpty(searchTerm) &&
-                    !await DownloadConfirmation.ConfirmAsync(new Uri(searchResultDescription), parseResult.GetValue(YesOption), cancellationToken).ConfigureAwait(false))
-                    return 1;
+                if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest) && !string.IsNullOrEmpty(searchTerm))
+                {
+                    var descriptionUrl = APIsGuruSearchProvider.ChangeSourceUrlToGitHub(new Uri(searchResultDescription));
+                    if (!await DownloadConfirmation.ConfirmAsync(descriptionUrl, parseResult.GetValue(YesOption), cancellationToken).ConfigureAwait(false))
+                        return 1;
+                    searchResultDescription = descriptionUrl.AbsoluteUri;
+                }
                 openapi = searchResultDescription;
             }
             if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest))
