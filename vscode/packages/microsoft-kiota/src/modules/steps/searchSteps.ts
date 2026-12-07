@@ -23,6 +23,26 @@ interface SearchItem {
 
 type QuickSearchPickItem = QuickPickItem & SearchItem;
 
+function getSearchResultDescription(description: string, descriptionUrl?: string): string {
+  if (!descriptionUrl) {
+    return description;
+  }
+
+  let urlDescription = l10n.t('Invalid OAS URL');
+  try {
+    const url = new URL(descriptionUrl);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      urlDescription = url.href;
+    }
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error;
+    }
+  }
+
+  return description ? `${description} - ${urlDescription}` : urlDescription;
+}
+
 
 export async function searchSteps(searchCallBack: (searchQuery: string) => Thenable<Record<string, KiotaSearchResultItem> | undefined>) {
   const state: Partial<SearchState & OpenState> = {};
@@ -84,7 +104,11 @@ export async function searchSteps(searchCallBack: (searchQuery: string) => Thena
     if (state.searchResults) {
       for (const key of Object.keys(state.searchResults)) {
         const value = state.searchResults[key];
-        items.push({ label: key, description: value.Description, descriptionUrl: value.DescriptionUrl });
+        items.push({
+          label: key,
+          description: getSearchResultDescription(value.Description, value.DescriptionUrl),
+          descriptionUrl: value.DescriptionUrl
+        });
       }
     }
     const pick = await input.showQuickPick({
