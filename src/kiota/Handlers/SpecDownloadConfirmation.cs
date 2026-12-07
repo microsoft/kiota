@@ -1,4 +1,4 @@
-namespace kiota.Handlers;
+﻿namespace kiota.Handlers;
 
 internal sealed class SpecDownloadConfirmation
 {

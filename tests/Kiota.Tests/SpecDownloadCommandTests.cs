@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.CommandLine;
 using System.Globalization;
@@ -144,7 +144,10 @@ public class SpecDownloadCommandTests
         internal string OutputPath => Path.Combine(OutputDirectory, "openapi.json");
         internal StringWriter Error { get; } = new(CultureInfo.InvariantCulture);
         internal List<Uri> Requests { get; } = [];
-        internal int SearchCount { get; private set; }
+        internal int SearchCount
+        {
+            get; private set;
+        }
         private readonly StringReader _input;
         private readonly bool _redirected;
         private readonly HttpClient _client;

@@ -14,7 +14,10 @@ namespace kiota.Handlers;
 
 internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
 {
-    public required Option<bool> YesOption { get; init; }
+    public required Option<bool> YesOption
+    {
+        get; init;
+    }
     internal SpecDownloadConfirmation DownloadConfirmation { get; init; } = new();
     private readonly KeyValuePair<string, object?>[] _commonTags =
     [
