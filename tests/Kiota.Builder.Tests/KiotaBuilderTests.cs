@@ -12440,6 +12440,72 @@ components:
         Assert.Equal("{+baseurl}/resource?confirm={confirm}", deleteGenerator.UrlTemplateOverride);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreservesOptionalQueryParameterRequiredBySiblingAsync(bool requiredFirst)
+    {
+        await using var fs = await GetDocumentStreamAsync(
+            """
+            openapi: 3.0.1
+            info:
+              title: Test
+              version: '1.0'
+            paths:
+              /resource:
+                delete:
+                  parameters:
+                    - name: lockId
+                      in: query
+                      required: true
+                      schema:
+                        type: string
+                        format: uuid
+                  responses:
+                    '204':
+                      description: No content
+                get:
+                  parameters:
+                    - name: lockId
+                      in: query
+                      schema:
+                        type: string
+                        format: uuid
+                    - name: revision
+                      in: query
+                      schema:
+                        type: integer
+                  responses:
+                    '204':
+                      description: No content
+            """);
+        var builder = new KiotaBuilder(
+            NullLogger<KiotaBuilder>.Instance,
+            new GenerationConfiguration
+            {
+                ClientClassName = "Graph",
+                OpenAPIFilePath = "https://localhost",
+                ClientNamespaceName = "GraphSdk",
+            },
+            _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(fs, cancellationToken: TestContext.Current.CancellationToken);
+        if (!requiredFirst)
+            ((OpenApiPathItem)document.Paths["/resource"]).Operations = document.Paths["/resource"].Operations.Reverse().ToDictionary();
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var resource = codeModel.FindNamespaceByName("GraphSdk.Resource")?.FindChildByName<CodeClass>("ResourceRequestBuilder", false);
+        Assert.NotNull(resource);
+        Assert.Equal("\"{+baseurl}/resource{?lockId*,revision*}\"",
+            resource.Properties.Single(static p => p.Kind is CodePropertyKind.UrlTemplate).DefaultValue);
+        foreach (var kind in new[] { CodeMethodKind.RequestGenerator, CodeMethodKind.RequestExecutor })
+        {
+            // Optional-only methods must retain runtime UrlTemplate customization (#7764).
+            var get = resource.Methods.Single(m => m.Kind == kind && m.HttpMethod == Builder.CodeDOM.HttpMethod.Get);
+            Assert.False(get.HasUrlTemplateOverride);
+            var delete = resource.Methods.Single(m => m.Kind == kind && m.HttpMethod == Builder.CodeDOM.HttpMethod.Delete);
+            Assert.Equal("{+baseurl}/resource?lockId={lockId}", delete.UrlTemplateOverride);
+        }
+    }
+
     [Fact]
     public async Task PerOperationUrlTemplateOverrideSetWhenAllTemplatesAreUniqueWithOptionalQueryParametersAsync()
     {
