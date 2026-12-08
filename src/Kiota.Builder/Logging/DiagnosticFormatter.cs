@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Kiota.Builder.Logging;
 
@@ -39,5 +41,22 @@ public static class DiagnosticFormatter
         // Inner exception messages can also contain the original URL or response data.
         return new HttpRequestException(exception.HttpRequestError, $"HTTP request failed: {reason}.",
             statusCode: exception.StatusCode);
+    }
+
+    internal static OperationCanceledException RedactCancellationException(OperationCanceledException exception, string location,
+        CancellationToken cancellationToken, TimeSpan? timeout = null)
+    {
+        var safeLocation = FormatLocation(location);
+        var callerCanceled = cancellationToken.IsCancellationRequested;
+        var token = callerCanceled ? cancellationToken : exception.CancellationToken;
+        if (!callerCanceled && (timeout.HasValue || exception.InnerException is TimeoutException))
+        {
+            var duration = timeout.HasValue ? FormattableString.Invariant($" after {timeout.Value.TotalSeconds} seconds") : string.Empty;
+            return new TaskCanceledException($"The request to {safeLocation} timed out{duration}.", new TimeoutException(), token);
+        }
+        var message = $"The request to {safeLocation} was canceled.";
+        return exception is TaskCanceledException
+            ? new TaskCanceledException(message, null, token)
+            : new OperationCanceledException(message, token);
     }
 }

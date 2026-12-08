@@ -273,14 +273,15 @@ components:
     [InlineData("https://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", true, "served from")]
     public async Task ExternalReferenceRedirectFailuresRedactBothLocations(string destination, bool respondingUri, string expectedReason)
     {
+        using var respondingRequest = new HttpRequestMessage(HttpMethod.Get, destination);
+        using var response = new HttpResponseMessage(respondingUri ? HttpStatusCode.OK : HttpStatusCode.Found);
+        if (respondingUri)
+            response.RequestMessage = respondingRequest;
+        else
+            response.Headers.Location = new Uri(destination);
         using var handler = new CallbackHandler((request, _) =>
         {
             Assert.Equal(ExternalReferenceWithSecrets, request.RequestUri!.AbsoluteUri);
-            var response = new HttpResponseMessage(respondingUri ? HttpStatusCode.OK : HttpStatusCode.Found);
-            if (respondingUri)
-                response.RequestMessage = new HttpRequestMessage(HttpMethod.Get, destination);
-            else
-                response.Headers.Location = new Uri(destination);
             return Task.FromResult(response);
         });
         using var client = new HttpClient(handler);

@@ -188,6 +188,94 @@ public sealed class DocumentCachingProviderTests : IDisposable
     }
 
     [Theory]
+    [InlineData("caller", false)]
+    [InlineData("caller", true)]
+    [InlineData("caller-timeout", false)]
+    [InlineData("caller-timeout", true)]
+    [InlineData("timeout", false)]
+    [InlineData("timeout", true)]
+    [InlineData("other", false)]
+    [InlineData("other", true)]
+    public async Task RedactsCancellationInLogsAndExceptionChainsAsync(string kind, bool responseBody)
+    {
+        var uri = new Uri("https://synthetic-user:synthetic-password@cache-test.invalid:8443/openapi.yaml?sig=synthetic-query#synthetic-fragment");
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        OperationCanceledException CreateCancellation(CancellationToken token)
+        {
+            if (kind.StartsWith("caller", StringComparison.Ordinal))
+                cancellation.Cancel();
+            Exception inner = kind.EndsWith("timeout", StringComparison.Ordinal)
+                ? new TimeoutException("synthetic-timeout", new InvalidOperationException("synthetic-inner"))
+                : new InvalidOperationException("synthetic-inner");
+            return kind == "other"
+                ? new OperationCanceledException($"Canceled request: {uri}", inner, token)
+                : new TaskCanceledException($"Canceled request: {uri}", inner, token);
+        }
+
+        using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new CanceledContent(CreateCancellation) };
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Returns<HttpRequestMessage, CancellationToken>((request, token) =>
+            {
+                Assert.Equal(uri.OriginalString, request.RequestUri!.OriginalString);
+                return responseBody ? Task.FromResult(response) : Task.FromException<HttpResponseMessage>(CreateCancellation(token));
+            });
+        using var client = new HttpClient(handler.Object);
+        var logDirectory = Path.Combine(temporaryDirectory, "diagnostics");
+        using (var logger = new FileLogLogger(logDirectory, LogLevel.Trace, "test"))
+        {
+            var provider = new DocumentCachingProvider(client, logger, temporaryDirectory);
+            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                provider.GetDocumentAsync(uri, "generation", "openapi.yaml", cancellationToken: cancellation.Token));
+            logger.LogCritical(exception, "download failed: {Message}", exception.Message);
+
+            Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+            if (kind.StartsWith("caller", StringComparison.Ordinal))
+                Assert.Equal(cancellation.Token, exception.CancellationToken);
+            if (kind == "other")
+                Assert.IsType<OperationCanceledException>(exception);
+            else
+                Assert.IsType<TaskCanceledException>(exception);
+            if (kind == "timeout")
+            {
+                Assert.IsType<TaskCanceledException>(exception);
+                Assert.Contains("timed out", exception.Message, StringComparison.Ordinal);
+                Assert.Null(Assert.IsType<TimeoutException>(exception.InnerException).InnerException);
+            }
+            else
+            {
+                Assert.DoesNotContain("timed out", exception.Message, StringComparison.Ordinal);
+                Assert.Null(exception.InnerException);
+            }
+
+            using var activity = new Activity("synthetic-canceled-download").Start();
+            activity.AddException(exception);
+            Assert.DoesNotContain("synthetic-", string.Join(" ", activity.Events.SelectMany(entry => entry.Tags).Select(tag => tag.Value)), StringComparison.Ordinal);
+        }
+        var log = await File.ReadAllTextAsync(Path.Combine(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
+        Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-", log, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+        handler.Protected().Verify("SendAsync", Times.Once(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+    }
+
+    private sealed class CanceledContent(Func<CancellationToken, OperationCanceledException> createException) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext context, CancellationToken cancellationToken) =>
+            Task.FromException(createException(cancellationToken));
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    [Theory]
     [InlineData("https://synthetic-user:synthetic-password@cache-test.invalid/openapi.yaml?sig=synthetic-query#synthetic-fragment")]
     [InlineData("http://localhost/openapi.yaml?sig=synthetic-query#synthetic-fragment")]
     public async Task RedactsSuccessfulDownloadLogsWithoutChangingRequestsAsync(string location)

@@ -102,17 +102,10 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
                 $"Could not load the external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())}, reason: {safeException.Message}",
                 statusCode: safeException.StatusCode);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
-        {
-            throw new TaskCanceledException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} was not loaded within {httpClient.Timeout.TotalSeconds} seconds.", new TimeoutException());
-        }
         catch (OperationCanceledException ex)
         {
-            var message = $"Loading the external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} was canceled.";
-            var token = cancellationToken.IsCancellationRequested ? cancellationToken : ex.CancellationToken;
-            if (ex is TaskCanceledException)
-                throw new TaskCanceledException(message, null, token);
-            throw new OperationCanceledException(message, token);
+            throw DiagnosticFormatter.RedactCancellationException(ex, targetUri.ToString(), cancellationToken,
+                timeoutSource.IsCancellationRequested ? httpClient.Timeout : null);
         }
     }
 

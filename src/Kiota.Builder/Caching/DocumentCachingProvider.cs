@@ -225,6 +225,12 @@ public partial class DocumentCachingProvider
             content.Position = 0;
             return content;
         }
+        catch (OperationCanceledException ex)
+        {
+            await content.DisposeAsync().ConfigureAwait(false);
+            throw DiagnosticFormatter.RedactCancellationException(ex, documentUri.AbsoluteUri, token,
+                ex.InnerException is TimeoutException && HttpClient.Timeout != Timeout.InfiniteTimeSpan ? HttpClient.Timeout : null);
+        }
         catch (HttpRequestException ex)
         {
             var safeException = DiagnosticFormatter.RedactHttpException(ex);
