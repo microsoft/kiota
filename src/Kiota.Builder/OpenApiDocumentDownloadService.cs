@@ -153,12 +153,8 @@ internal partial class OpenApiDocumentDownloadService
 
         try
         {
-            var rawUri = config.OpenAPIFilePath.TrimEnd(KiotaBuilder.ForwardSlash);
-            var lastSlashIndex = rawUri.LastIndexOf(KiotaBuilder.ForwardSlash);
-            if (lastSlashIndex < 0)
-                lastSlashIndex = rawUri.Length - 1;
-            var documentUri = new Uri(rawUri[..lastSlashIndex]);
-            settings.BaseUrl = documentUri;
+            settings.BaseUrl = Uri.TryCreate(config.OpenAPIFilePath, UriKind.Absolute, out var documentUri) ?
+                documentUri : new Uri(Path.GetFullPath(config.OpenAPIFilePath));
         }
 #pragma warning disable CA1031
         catch

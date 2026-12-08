@@ -747,6 +747,131 @@ components:
         }
     }
 
+    [Theory]
+    [InlineData("absolute", false, false)]
+    [InlineData("absolute", false, true)]
+    [InlineData("absolute", true, false)]
+    [InlineData("absolute", true, true)]
+    [InlineData("relative", false, false)]
+    [InlineData("relative", false, true)]
+    [InlineData("relative", true, false)]
+    [InlineData("relative", true, true)]
+    [InlineData("uri", false, false)]
+    [InlineData("uri", false, true)]
+    [InlineData("uri", true, false)]
+    [InlineData("uri", true, true)]
+    public async Task ResolvesLocalExternalReferencesRelativeToDocument(string pathKind, bool nested, bool allowAll)
+    {
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), $"external refs {Path.GetRandomFileName()}");
+        var referencePath = nested ? "schemas/pet.json" : "pet.json";
+        var schemaPath = Path.Join(tempDirectory, referencePath);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(schemaPath)!);
+            await File.WriteAllTextAsync(schemaPath, """
+{
+  "openapi": "3.0.0",
+  "info": { "title": "External schema", "version": "1.0.0" },
+  "paths": {},
+  "components": { "schemas": { "Pet": {
+    "type": "object", "properties": { "marker": { "type": "string" } }
+  } } }
+}
+""", TestContext.Current.CancellationToken);
+            var descriptionPath = Path.Join(tempDirectory, "openapi.json");
+            var config = new GenerationConfiguration
+            {
+                OpenAPIFilePath = pathKind switch
+                {
+                    "relative" => Path.GetRelativePath(Directory.GetCurrentDirectory(), descriptionPath),
+                    "uri" => new Uri(descriptionPath).AbsoluteUri,
+                    _ => descriptionPath,
+                },
+                AllowedExternalOrigins = [allowAll ? "*" : schemaPath],
+            };
+            using var input = CreateMemoryStreamFromString($$"""
+{
+  "openapi": "3.0.0",
+  "info": { "title": "Local references", "version": "1.0.0" },
+  "paths": {},
+  "components": { "schemas": { "Pet": {
+    "$ref": "./{{referencePath}}#/components/schemas/Pet"
+  } } }
+}
+""");
+            var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
+
+            var document = await service.GetDocumentFromStreamAsync(input, config, cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.NotNull(document?.Components?.Schemas?["Pet"].Properties?["marker"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("pet.yaml")]
+    [InlineData("safe/../pet.yaml")]
+    public async Task RejectsRelativeExternalReferencesOutsideAllowedDirectory(string referencePath)
+    {
+        var directory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        var config = new GenerationConfiguration
+        {
+            OpenAPIFilePath = Path.Join(directory, "openapi.yaml"),
+            AllowedExternalOrigins = [Path.Join(directory, "safe", "*")],
+        };
+        using var input = CreateMemoryStreamFromString($$"""
+openapi: 3.0.0
+info:
+  title: Restricted references
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: '{{referencePath}}#/components/schemas/Pet'
+""");
+        var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetDocumentFromStreamAsync(
+            input, config, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Contains(new Uri(Path.Join(directory, "pet.yaml")).AbsoluteUri, error.Message);
+    }
+
+    [Theory]
+    [InlineData("https://contoso.com/specs/openapi.yaml")]
+    [InlineData("https://contoso.com/specs/openapi.yaml?download=/latest")]
+    public async Task ResolvesRemoteExternalReferencesRelativeToDocument(string descriptionPath)
+    {
+        var config = new GenerationConfiguration
+        {
+            OpenAPIFilePath = descriptionPath,
+            AllowedExternalOrigins = ["https://contoso.com/specs/pet.yaml"],
+        };
+        using var input = CreateMemoryStreamFromString("""
+openapi: 3.0.0
+info:
+  title: Remote references
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: './pet.yaml#/components/schemas/Pet'
+""");
+        using var handler = new ResponseHandler();
+        var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>()) { ExternalReferencesHandler = handler };
+
+        var document = await service.GetDocumentFromStreamAsync(input, config, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(JsonSchemaType.Object, document?.Components?.Schemas?["Pet"].Type);
+        Assert.Equal(["https://contoso.com/specs/pet.yaml"], handler.RequestedUris);
+    }
+
     [Fact]
     public async Task GetDocumentFromStreamAsyncSupportsLargeYamlScalars()
     {
