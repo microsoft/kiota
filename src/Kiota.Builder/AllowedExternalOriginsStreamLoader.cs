@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.Logging;
 using Microsoft.OpenApi;
 using Microsoft.OpenApi.Reader;
 
@@ -55,7 +56,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         // Resolve file URIs the same way as DefaultStreamLoader, then authorize and open that one filesystem path.
         var localPath = targetUri.IsFile ? NormalizePathCandidate(new UriBuilder(targetUri) { Fragment = string.Empty }.Uri.LocalPath) : null;
         if (!(localPath is null ? IsAllowedUri(targetUri) : IsAllowedLocalPath(localPath)))
-            throw new InvalidOperationException($"The external reference {targetUri} is not allowed. Add it to --allowed-external-origins to load it.");
+            throw new InvalidOperationException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} is not allowed. Add it to --allowed-external-origins to load it.");
         if (localPath is not null)
             return Task.FromResult<Stream>(File.OpenRead(localPath));
         if (IsHttpUri(targetUri) && (uri.IsAbsoluteUri || baseUrl is null || !OpenApiConstants.BaseRegistryUri.Equals(baseUrl.AbsoluteUri, StringComparison.Ordinal)))
@@ -94,9 +95,24 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         {
             return await FollowRedirectsAsync(targetUri, timeoutSource.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+        catch (HttpRequestException ex)
         {
-            throw new TaskCanceledException($"The external reference {targetUri} was not loaded within {httpClient.Timeout.TotalSeconds} seconds.", new TimeoutException(ex.Message, ex));
+            var safeException = DiagnosticFormatter.RedactHttpException(ex);
+            throw new HttpRequestException(safeException.HttpRequestError,
+                $"Could not load the external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())}, reason: {safeException.Message}",
+                statusCode: safeException.StatusCode);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+        {
+            throw new TaskCanceledException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} was not loaded within {httpClient.Timeout.TotalSeconds} seconds.", new TimeoutException());
+        }
+        catch (OperationCanceledException ex)
+        {
+            var message = $"Loading the external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} was canceled.";
+            var token = cancellationToken.IsCancellationRequested ? cancellationToken : ex.CancellationToken;
+            if (ex is TaskCanceledException)
+                throw new TaskCanceledException(message, null, token);
+            throw new OperationCanceledException(message, token);
         }
     }
 
@@ -110,7 +126,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
             try
             {
                 if (response.RequestMessage?.RequestUri is { } respondingUri && respondingUri != requestUri && Canonicalize(respondingUri) is var canonicalRespondingUri && !IsAllowedUri(canonicalRespondingUri))
-                    throw new InvalidOperationException($"The external reference {targetUri} was served from {respondingUri}, which is not allowed. Add it to --allowed-external-origins to load it.");
+                    throw new InvalidOperationException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} was served from {DiagnosticFormatter.FormatLocation(respondingUri.ToString())}, which is not allowed. Add it to --allowed-external-origins to load it.");
                 if (!IsRedirect(response.StatusCode) || response.Headers.Location is not { } location)
                 {
                     response.EnsureSuccessStatusCode();
@@ -132,12 +148,12 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
                 var redirectUri = location.IsAbsoluteUri ? location : new Uri(requestUri, location);
                 // same as the default handler: never follow a redirect to another scheme or from https to http
                 if (!IsHttpUri(redirectUri) || (Uri.UriSchemeHttps.Equals(requestUri.Scheme, StringComparison.OrdinalIgnoreCase) && !Uri.UriSchemeHttps.Equals(redirectUri.Scheme, StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidOperationException($"The external reference {targetUri} redirected to {redirectUri}, which is not supported.");
+                    throw new InvalidOperationException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} redirected to {DiagnosticFormatter.FormatLocation(redirectUri.ToString())}, which is not supported.");
                 redirectUri = Canonicalize(redirectUri);
                 if (!IsAllowedUri(redirectUri))
-                    throw new InvalidOperationException($"The external reference {targetUri} redirected to {redirectUri}, which is not allowed. Add it to --allowed-external-origins to load it.");
+                    throw new InvalidOperationException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} redirected to {DiagnosticFormatter.FormatLocation(redirectUri.ToString())}, which is not allowed. Add it to --allowed-external-origins to load it.");
                 if (redirectCount >= MaxRedirects)
-                    throw new InvalidOperationException($"The external reference {targetUri} exceeded the maximum number of redirects ({MaxRedirects}).");
+                    throw new InvalidOperationException($"The external reference {DiagnosticFormatter.FormatLocation(targetUri.ToString())} exceeded the maximum number of redirects ({MaxRedirects}).");
                 requestUri = redirectUri;
             }
             catch

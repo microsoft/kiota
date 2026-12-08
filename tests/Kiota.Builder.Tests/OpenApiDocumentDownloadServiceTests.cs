@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using kiota.Rpc;
 using Kiota.Builder;
 using Kiota.Builder.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
 using Xunit;
 
@@ -17,6 +18,7 @@ namespace Kiota.Builder.Tests.OpenApiExtensions;
 public sealed class OpenApiDocumentDownloadServiceTests : IDisposable
 {
     private readonly HttpClient _httpClient = new();
+    private const string ExternalReferenceWithSecrets = "https://synthetic-user:synthetic-password@contoso.com/schemas/pet.yaml?sig=synthetic-query#synthetic-fragment";
     private const string DocumentContentWithNoServer = @"openapi: 3.0.0
 info:
   title: Graph Users
@@ -105,9 +107,10 @@ paths:
     }
 
     [Theory]
-    [InlineData("repro-broken.json", "repro-broken.json")]
-    [InlineData("https://synthetic-user:synthetic-password@example.com/openapi.yaml?sig=synthetic-query#synthetic-fragment", "https://example.com/openapi.yaml")]
-    public async Task GetDocumentFromStreamAsync_LogsSpecificationPathWhenParsingThrows(string location, string expectedLocation)
+    [InlineData("repro-broken.json", "repro-broken.json", false)]
+    [InlineData("https://synthetic-user:synthetic-password@example.com/openapi.yaml?sig=synthetic-query#synthetic-fragment", "https://example.com/openapi.yaml", false)]
+    [InlineData("https://synthetic-user:synthetic-password@example.com/openapi.yaml?sig=synthetic-query#synthetic-fragment", "https://example.com/openapi.yaml", true)]
+    public async Task GetDocumentFromStreamAsync_LogsSpecificationPathWhenParsingThrows(string location, string expectedLocation, bool allowAnyOrigin)
     {
         const string brokenDocument = """
 {
@@ -134,15 +137,20 @@ paths:
 
         var generationConfig = new GenerationConfiguration
         {
-            OpenAPIFilePath = location
+            OpenAPIFilePath = location,
+            AllowedExternalOrigins = allowAnyOrigin ? ["*"] : [],
         };
         var fakeLogger = new FakeLogger<OpenApiDocumentDownloadService>();
 
         using var inputDocumentStream = CreateMemoryStreamFromString(brokenDocument);
         var documentDownloadService = new OpenApiDocumentDownloadService(_httpClient, fakeLogger);
 
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             documentDownloadService.GetDocumentFromStreamAsync(inputDocumentStream, generationConfig, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains(nameof(ArgumentOutOfRangeException), exception.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedLocation, exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
 
         var parsingLogEntry = fakeLogger.LogEntries
             .Where(l => l.message.Contains("Error parsing specification", StringComparison.OrdinalIgnoreCase));
@@ -196,6 +204,129 @@ components:
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             documentDownloadService.GetDocumentFromStreamAsync(inputDocumentStream, generationConfig, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExternalReferenceRejectionRedactsLoggedAndPropagatedExceptions(bool generating)
+    {
+        var logger = new ExceptionCapturingLogger();
+        var service = new OpenApiDocumentDownloadService(_httpClient, logger);
+        using var input = CreateExternalReferenceDocument(ExternalReferenceWithSecrets.Replace("#synthetic-fragment", "#/components/schemas/Pet", StringComparison.Ordinal));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.GetDocumentFromStreamAsync(input, new GenerationConfiguration
+            {
+                OpenAPIFilePath = "https://example.com/openapi.yaml",
+            }, generating: generating, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Contains("Could not parse specification https://example.com/openapi.yaml (", exception.Message, StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+        Assert.NotEmpty(logger.Diagnostics);
+        Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExternalReferenceHttpFailuresRedactLoggedAndPropagatedExceptionChains()
+    {
+        const string allowedOrigin = "https://synthetic-user:synthetic-password@contoso.com/schemas/*";
+        using var handler = new CallbackHandler((request, _) =>
+        {
+            Assert.Equal(new Uri(ExternalReferenceWithSecrets).GetLeftPart(UriPartial.Query), request.RequestUri!.GetLeftPart(UriPartial.Query));
+            throw new HttpRequestException(HttpRequestError.ConnectionError, "synthetic-transport",
+                new InvalidOperationException("synthetic-inner"), HttpStatusCode.ServiceUnavailable);
+        });
+        var logger = new ExceptionCapturingLogger();
+        var service = new OpenApiDocumentDownloadService(_httpClient, logger) { ExternalReferencesHandler = handler };
+        using var input = CreateExternalReferenceDocument();
+
+        using var client = new HttpClient(handler, false);
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(client, [allowedOrigin]);
+        var httpException = await Assert.ThrowsAsync<HttpRequestException>(() => loader.LoadAsync(
+            new Uri("https://example.com/openapi.yaml"), new Uri(ExternalReferenceWithSecrets), TestContext.Current.CancellationToken));
+        Assert.Equal(HttpRequestError.ConnectionError, httpException.HttpRequestError);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, httpException.StatusCode);
+        Assert.Contains("https://contoso.com/schemas/pet.yaml", httpException.Message, StringComparison.Ordinal);
+        Assert.Contains("HTTP 503", httpException.Message, StringComparison.Ordinal);
+        Assert.Null(httpException.InnerException);
+        Assert.DoesNotContain("synthetic-", httpException.ToString(), StringComparison.Ordinal);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.GetDocumentFromStreamAsync(input, new GenerationConfiguration
+            {
+                OpenAPIFilePath = "https://example.com/openapi.yaml",
+                AllowedExternalOrigins = [allowedOrigin],
+            }, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Contains("Could not parse specification https://example.com/openapi.yaml (HttpRequestException)", exception.Message, StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+        Assert.NotEmpty(logger.Diagnostics);
+        Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", false, "not allowed")]
+    [InlineData("http://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", false, "not supported")]
+    [InlineData("https://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", true, "served from")]
+    public async Task ExternalReferenceRedirectFailuresRedactBothLocations(string destination, bool respondingUri, string expectedReason)
+    {
+        using var handler = new CallbackHandler((request, _) =>
+        {
+            Assert.Equal(ExternalReferenceWithSecrets, request.RequestUri!.AbsoluteUri);
+            var response = new HttpResponseMessage(respondingUri ? HttpStatusCode.OK : HttpStatusCode.Found);
+            if (respondingUri)
+                response.RequestMessage = new HttpRequestMessage(HttpMethod.Get, destination);
+            else
+                response.Headers.Location = new Uri(destination);
+            return Task.FromResult(response);
+        });
+        using var client = new HttpClient(handler);
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(client, ["https://synthetic-user:synthetic-password@contoso.com/schemas/*"]);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+            new Uri("https://example.com/openapi.yaml"), new Uri(ExternalReferenceWithSecrets), TestContext.Current.CancellationToken));
+
+        Assert.Contains("https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("fabrikam.com/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedReason, exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExternalReferenceCancellationRedactsInnerExceptionsAndPreservesCallerToken(bool throughParser)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var handler = new CallbackHandler((_, token) =>
+        {
+            cancellation.Cancel();
+            return Task.FromException<HttpResponseMessage>(new TaskCanceledException("synthetic-cancellation",
+                new InvalidOperationException("synthetic-inner"), token));
+        });
+        using var client = new HttpClient(handler);
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(client, ["*"]);
+        var logger = new ExceptionCapturingLogger();
+        var service = new OpenApiDocumentDownloadService(client, logger) { ExternalReferencesHandler = handler };
+        using var input = CreateExternalReferenceDocument();
+        Func<Task> load = throughParser
+            ? () => service.GetDocumentFromStreamAsync(input, new GenerationConfiguration
+            {
+                OpenAPIFilePath = "https://example.com/openapi.yaml",
+                AllowedExternalOrigins = ["https://synthetic-user:synthetic-password@contoso.com/schemas/*"],
+            }, cancellationToken: cancellation.Token)
+            : () => loader.LoadAsync(new Uri("https://example.com/openapi.yaml"), new Uri(ExternalReferenceWithSecrets), cancellation.Token);
+
+        var exception = await Assert.ThrowsAsync<TaskCanceledException>(load);
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.Contains(throughParser ? "https://example.com/openapi.yaml" : "https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -319,12 +450,16 @@ components:
     {
         using var handler = new StalledBodyHandler();
         using var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(500) };
-        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["https://contoso.com/schemas/*"]);
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["*"]);
 
-        await Assert.ThrowsAsync<TaskCanceledException>(() => loader.LoadAsync(
+        var exception = await Assert.ThrowsAsync<TaskCanceledException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
-            new Uri("https://contoso.com/schemas/pet.yaml"),
+            new Uri(ExternalReferenceWithSecrets),
             TestContext.Current.CancellationToken));
+        Assert.Contains("https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("0.5 seconds", exception.Message, StringComparison.Ordinal);
+        Assert.IsType<TimeoutException>(exception.InnerException);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -366,15 +501,18 @@ components:
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderLimitsRedirects()
     {
-        using var handler = new ResponseHandler(new() { ["https://contoso.com/schemas/pet.yaml"] = "https://contoso.com/schemas/pet.yaml" });
+        using var handler = new ResponseHandler(new() { [ExternalReferenceWithSecrets] = ExternalReferenceWithSecrets });
         using var httpClient = new HttpClient(handler);
-        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["https://contoso.com/schemas/*"]);
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["*"]);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
-            new Uri("https://contoso.com/schemas/pet.yaml"),
+            new Uri(ExternalReferenceWithSecrets),
             TestContext.Current.CancellationToken));
         Assert.Equal(11, handler.RequestedUris.Count);
+        Assert.Contains("https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("maximum number of redirects (10)", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -792,6 +930,37 @@ paths: {}
 
         Assert.NotNull(document);
         Assert.Equal(largeDescription, document.Info?.Description);
+    }
+
+    private static Stream CreateExternalReferenceDocument(string reference = ExternalReferenceWithSecrets) => CreateMemoryStreamFromString($$"""
+openapi: 3.0.0
+info:
+  title: External refs
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: '{{reference}}'
+""");
+
+    private sealed class ExceptionCapturingLogger : ILogger
+    {
+        public List<string> Diagnostics { get; } = [];
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            Diagnostics.Add(formatter(state, exception));
+            if (exception is not null)
+                Diagnostics.Add(exception.ToString());
+        }
+    }
+
+    private sealed class CallbackHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sendAsync) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            sendAsync(request, cancellationToken);
     }
 
     private static Stream CreateMemoryStreamFromString(string s)

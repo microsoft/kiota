@@ -180,12 +180,20 @@ internal partial class OpenApiDocumentDownloadService
         }
         catch (Exception ex)
         {
+            // Validation can expose unresolved reference URLs before the external loader runs.
+            var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
+            var message = $"Could not parse specification {location} ({ex.GetType().Name}).";
+            Exception safeException = ex switch
+            {
+                TaskCanceledException canceled => new TaskCanceledException(message, null, canceled.CancellationToken),
+                OperationCanceledException canceled => new OperationCanceledException(message, canceled.CancellationToken),
+                _ => new InvalidOperationException(message),
+            };
             if (Logger.IsEnabled(LogLevel.Critical))
             {
-                var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
-                LogOpenApiParsingCriticalError(ex, location);
+                LogOpenApiParsingCriticalError(safeException, location);
             }
-            throw;
+            throw safeException;
         }
         stopwatch.Stop();
         if (generatingMode && readResult.Diagnostic?.Warnings is { Count: > 0 })
