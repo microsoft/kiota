@@ -88,7 +88,7 @@ internal static class TokenCacheSecurity
         {
             if (createIfMissing)
                 Directory.CreateDirectory(path, DirectoryMode);
-            ValidateUnix(GetUnixStatus(path), true, privateDirectory);
+            ValidateUnix(GetUnixStatusWithAcl(path, privateDirectory), true, privateDirectory);
         }
         else
             throw new PlatformNotSupportedException("Private credential storage is not supported on this platform.");
@@ -106,7 +106,7 @@ internal static class TokenCacheSecurity
         if (OperatingSystem.IsWindows())
             ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
         else
-            ValidateUnix(GetUnixStatus(path, privateFile), false, privateFile);
+            ValidateUnix(GetUnixStatusWithAcl(path, privateFile), false, privateFile);
     }
 
     internal static FileStream CreateFile(string path)
@@ -223,7 +223,17 @@ internal static class TokenCacheSecurity
 
     private readonly record struct UnixStatus(uint UserId, int Mode, uint LinkCount);
 
-    private static UnixStatus GetUnixStatus(string path, bool privateEntry = true)
+    internal static uint GetUnixFileLinkCount(string path) => GetUnixStatus(path).LinkCount;
+
+    private static UnixStatus GetUnixStatusWithAcl(string path, bool privateEntry)
+    {
+        var status = GetUnixStatus(path);
+        if (OperatingSystem.IsMacOS())
+            ValidateMacAcl(MacGetAcl(path, 0x100), privateEntry);
+        return status;
+    }
+
+    private static UnixStatus GetUnixStatus(string path)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(-100, path, 0x100);
@@ -233,7 +243,6 @@ internal static class TokenCacheSecurity
                 MacLStat64(path, out var status) : MacLStat(path, out status);
             if (result != 0)
                 throw new IOException("Unable to validate credential cache ownership.", new Win32Exception(Marshal.GetLastPInvokeError()));
-            ValidateMacAcl(MacGetAcl(path, 0x100), privateEntry);
             return new(status.UserId, status.Mode, status.LinkCount);
         }
         throw new PlatformNotSupportedException();
