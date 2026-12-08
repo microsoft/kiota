@@ -3896,6 +3896,44 @@ components:
 
     [Theory]
     [InlineData("oneOf", false)]
+    [InlineData("oneOf", true)]
+    [InlineData("anyOf", false)]
+    [InlineData("anyOf", true)]
+    public void SquishesNullableInlinePrimitiveUnionCollectionItems(string keyword, bool nullFirst)
+    {
+        // { "type": "array", "items": { "anyOf": [{ "type": "string", "format": "date" }, { "type": "null" }] } }
+        // the item type must not depend on the order of the branches, and must keep the format of the non-null branch.
+        var codeModel = CreateCodeModelForParentProperties(new Dictionary<string, IOpenApiSchema>
+        {
+            ["dates"] = new OpenApiSchema { Type = JsonSchemaType.Array, Items = NullableInlineUnion(keyword, nullFirst, new OpenApiSchema { Type = JsonSchemaType.String, Format = "date" }) },
+            ["names"] = new OpenApiSchema { Type = JsonSchemaType.Array, Items = NullableInlineUnion(keyword, nullFirst, new OpenApiSchema { Type = JsonSchemaType.String }) },
+            ["counts"] = new OpenApiSchema { Type = JsonSchemaType.Array, Items = NullableInlineUnion(keyword, nullFirst, new OpenApiSchema { Type = JsonSchemaType.Integer, Format = "int64" }) },
+            ["statuses"] = new OpenApiSchema { Type = JsonSchemaType.Array, Items = NullableInlineUnion(keyword, nullFirst, new OpenApiSchema { Type = JsonSchemaType.String, Enum = new List<JsonNode> { "active", "inactive" } }) },
+        });
+        var parentClass = codeModel.FindChildByName<CodeClass>("parent");
+        Assert.NotNull(parentClass);
+        foreach (var (propertyName, expectedTypeName) in new[] { ("dates", "DateOnly"), ("names", "string"), ("counts", "int64") })
+        {
+            var property = parentClass.FindChildByName<CodeProperty>(propertyName, false);
+            Assert.NotNull(property);
+            var propertyType = Assert.IsType<CodeType>(property.Type);
+            Assert.Equal(expectedTypeName, propertyType.Name, StringComparer.OrdinalIgnoreCase);
+            Assert.True(propertyType.IsExternal);
+            Assert.True(propertyType.IsCollection);
+            // no union wrapper nor empty model for the null branch
+            Assert.Null(codeModel.FindChildByName<CodeClass>($"parent_{propertyName}"));
+            Assert.Null(codeModel.FindChildByName<CodeClass>($"parent_{propertyName}Member1"));
+        }
+        var statusesProperty = parentClass.FindChildByName<CodeProperty>("statuses", false);
+        Assert.NotNull(statusesProperty);
+        var statusesType = Assert.IsType<CodeType>(statusesProperty.Type);
+        Assert.IsType<CodeEnum>(statusesType.TypeDefinition);
+        Assert.True(statusesType.IsCollection);
+        Assert.Null(codeModel.FindChildByName<CodeClass>("parent_statusesMember1"));
+    }
+
+    [Theory]
+    [InlineData("oneOf", false)]
     [InlineData("anyOf", true)]
     public void SquishesNullableInlineObjectAndEnumUnionProperty(string keyword, bool nullFirst)
     {

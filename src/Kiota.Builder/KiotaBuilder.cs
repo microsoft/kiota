@@ -2112,6 +2112,10 @@ public partial class KiotaBuilder
         schema.AllOf is not { Count: > 0 } &&
         schema.AnyOf is not { Count: > 0 } &&
         schema.OneOf is not { Count: > 0 };
+    private static bool IsNullableInlineUnion(IOpenApiSchema? schema) =>
+        (schema?.AnyOf is { Count: > 0 } ? schema.AnyOf : schema?.OneOf) is { Count: 2 } unionEntries &&
+        unionEntries.Count(IsNullOnlySchema) == 1 &&
+        !unionEntries.Any(static x => x.IsReferencedSchema());
     private void AddTypeArrayMemberToComposedType(IOpenApiSchema schema, JsonSchemaType typeToScan, CodeComposedTypeBase codeComposedTypeBase)
     {
         if (!schema.Type.HasValue || (schema.Type.Value & typeToScan) != typeToScan) return;
@@ -2375,7 +2379,10 @@ public partial class KiotaBuilder
         if (shouldPush) _dynamicScope.Value!.Push(new(schema, bindingSuffix));
         try
         {
-            CodeTypeBase? type = GetPrimitiveType(schema.Items);
+            // The primitive lookup takes the type of the first branch that has one and ignores the branch formats, so for nullable
+            // inline items such as "anyOf": [{ "type": "string", "format": "date" }, { "type": "null" }] its result would depend on
+            // the order of the branches. Those go through CreateModelDeclarations, which maps them like the non-null branch.
+            CodeTypeBase? type = IsNullableInlineUnion(schema.Items) ? null : GetPrimitiveType(schema.Items);
             var isEnumOrComposedCollectionType = schema.Items.IsEnum()
                                         || schema.Items.IsComposedEnum() && string.IsNullOrEmpty(schema.Items?.Format);
             if ((string.IsNullOrEmpty(type?.Name)
