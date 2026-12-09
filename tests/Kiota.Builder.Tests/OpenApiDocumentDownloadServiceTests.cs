@@ -17,6 +17,66 @@ namespace Kiota.Builder.Tests.OpenApiExtensions;
 
 public sealed class OpenApiDocumentDownloadServiceTests : IDisposable
 {
+    [Theory]
+    [InlineData("""
+    {
+      "openapi": "3.0.0",
+      "info": { "title": "Typed input", "version": "1.0.0" },
+      "paths": {},
+      "components": { "schemas": { "Item": { "type": "object" } } },
+      "x-untrusted": { "$type": "Unexpected.Type, Unavailable.Assembly", "value": "inert" }
+    }
+    """)]
+    [InlineData("""
+    openapi: 3.0.0
+    info:
+      title: Typed input
+      version: 1.0.0
+    paths: {}
+    components:
+      schemas:
+        Item:
+          type: object
+    x-untrusted: !Unexpected.Type
+      $type: Unexpected.Type, Unavailable.Assembly
+      value: inert
+    """)]
+    public async Task LoadsTypeMetadataAsExtensionDataAsync(string payload)
+    {
+        using var stream = CreateMemoryStreamFromString(payload);
+        var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
+
+        var result = await service.GetDocumentWithResultFromStreamAsync(stream, new GenerationConfiguration(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.NotNull(result);
+        Assert.Empty(result.Diagnostic.Errors);
+        var document = Assert.IsType<OpenApiDocument>(result.Document);
+        Assert.Equal("Typed input", document.Info.Title);
+        Assert.IsType<OpenApiSchema>(document.Components.Schemas["Item"]);
+        var extension = Assert.IsType<JsonNodeExtension>(document.Extensions["x-untrusted"]);
+        Assert.Equal("Unexpected.Type, Unavailable.Assembly", extension.Node["$type"].GetValue<string>());
+        Assert.Equal("inert", extension.Node["value"].GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("""{"openapi":"3.0.0","info":[{"$type":"Unexpected.Type, Unavailable.Assembly"}],"paths":{}}""")]
+    [InlineData("""
+    openapi: 3.0.0
+    info:
+      - $type: Unexpected.Type, Unavailable.Assembly
+    paths: {}
+    """)]
+    public async Task ReportsIncompatibleOpenApiShapesAsync(string payload)
+    {
+        using var stream = CreateMemoryStreamFromString(payload);
+        var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
+
+        var result = await service.GetDocumentWithResultFromStreamAsync(stream, new GenerationConfiguration(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Diagnostic.Errors);
+    }
+
     private readonly HttpClient _httpClient = new();
     private const string ExternalReferenceWithSecrets = "https://synthetic-user:synthetic-password@contoso.com/schemas/pet.yaml?sig=synthetic-query#synthetic-fragment";
     private const string DocumentContentWithNoServer = @"openapi: 3.0.0

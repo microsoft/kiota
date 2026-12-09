@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub logout now clears temporary HTTP response caches and automatic configuration/lock rollback backups as well as local credentials, preserving workspace configuration, descriptions and user-owned output files.
 - HTTP response caching now rejects unsafe path components and filesystem links, validates existing cache ownership/permissions, and writes new entries atomically with private permissions.
 - HTTP download diagnostics, including external-reference failures, cancellations and timeouts, omit URL user information, query strings and fragments. OpenAPI parsing failures report only the formatted specification location and exception type, without raw messages or inner exception chains. CLI traces no longer dump full configuration or raw exception payloads.
+- Fixed a race during parallel model generation where a derived model could find its parent before the parent's build lifecycle was registered.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.
 
