@@ -374,11 +374,12 @@ public sealed class DocumentCachingProviderTests : IDisposable
             await File.WriteAllTextAsync(outsideSentinel, "outside sentinel", TestContext.Current.CancellationToken);
             await CreateDirectoryLinkAsync(session, destination);
         }
+        using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ResponsePayload) };
         var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
         handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
         handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
             ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
-            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ResponsePayload) });
+            .ReturnsAsync(response);
         using var client = new HttpClient(handler.Object);
         var provider = new DocumentCachingProvider(client, new Mock<ILogger>().Object, temporaryRoot);
         try
