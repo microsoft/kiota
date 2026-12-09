@@ -193,7 +193,7 @@ public partial class DocumentCachingProvider
             }
             else
             {
-                var temporaryPath = Path.Combine(directory!, Path.GetRandomFileName());
+                var temporaryPath = Path.Join(directory!, Path.GetRandomFileName());
                 var created = false;
                 try
                 {

@@ -31,11 +31,10 @@ public class DownloadCommandTests
             Assert.Skip("Colon filenames are valid output paths on Unix, not Windows.");
 
         const string payload = "openapi: 3.0.0\ninfo:\n  title: Test API\n  version: 1.0.0";
-        var temporaryDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
-        Directory.CreateDirectory(temporaryDirectory);
+        var temporaryDirectory = Directory.CreateTempSubdirectory().FullName;
         try
         {
-            var outputPath = Path.Combine(temporaryDirectory, outputFileName);
+            var outputPath = Path.Join(temporaryDirectory, outputFileName);
             if (cleanOutput)
                 await File.WriteAllTextAsync(outputPath, "previous description", TestContext.Current.CancellationToken);
             var uri = new Uri($"https://download-test.invalid/{Guid.NewGuid():N}/{descriptionFileName}");

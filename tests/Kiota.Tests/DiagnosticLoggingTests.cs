@@ -13,7 +13,7 @@ namespace Kiota.Tests;
 
 public sealed class DiagnosticLoggingTests : IDisposable
 {
-    private readonly string logDirectory = Path.Combine(Path.GetTempPath(), $"kiota-diagnostic-tests-{Guid.NewGuid():N}");
+    private readonly string logDirectory = Path.Join(Path.GetTempPath(), $"kiota-diagnostic-tests-{Guid.NewGuid():N}");
 
     [Fact]
     public void ConfigurationTraceOmitsLocationsAndOtherUntrustedStrings()
@@ -30,7 +30,7 @@ public sealed class DiagnosticLoggingTests : IDisposable
         {
             BaseKiotaCommandHandler.LogConfiguration(logger, configuration);
         }
-        var log = File.ReadAllText(Path.Combine(logDirectory, ".kiota.log"));
+        var log = File.ReadAllText(Path.Join(logDirectory, ".kiota.log"));
         Assert.Contains("language=", log);
         Assert.Contains("cleanOutput=True", log);
         Assert.DoesNotContain("synthetic-secret", log, StringComparison.Ordinal);
