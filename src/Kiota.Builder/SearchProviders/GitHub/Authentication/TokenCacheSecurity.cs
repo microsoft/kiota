@@ -15,6 +15,7 @@ namespace Kiota.Builder.SearchProviders.GitHub.Authentication;
 [SuppressMessage("Interoperability", "CA2101:Specify marshaling for P/Invoke string arguments", Justification = "Unix paths explicitly use LPUTF8Str rather than platform ANSI marshaling.")]
 internal static class TokenCacheSecurity
 {
+    private static readonly Lazy<uint> EffectiveUserId = new(GetEffectiveUserId);
     internal const UnixFileMode DirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     internal const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
@@ -104,7 +105,7 @@ internal static class TokenCacheSecurity
     private static void ValidateUnixLinkOwner(string path)
     {
         var status = GetUnixStatus(path);
-        var effectiveUserId = GetEffectiveUserId();
+        var effectiveUserId = EffectiveUserId.Value;
         if ((status.Mode & 0xF000) != 0xA000 || status.UserId != effectiveUserId && status.UserId != 0)
             throw UnsafeStorage();
     }
@@ -112,7 +113,7 @@ internal static class TokenCacheSecurity
     private static void ValidateUnixAncestor(UnixStatus status)
     {
         var permissions = status.Mode & 0xFFF;
-        var effectiveUserId = GetEffectiveUserId();
+        var effectiveUserId = EffectiveUserId.Value;
         const int stickyBit = 0x200;
         const int privilegedBits = 0xC00;
         const int groupOrOtherWrite = 0x12;
@@ -244,7 +245,7 @@ internal static class TokenCacheSecurity
     {
         var expectedType = directory ? 0x4000 : 0x8000;
         var permissions = status.Mode & 0xFFF;
-        if ((status.UserId != GetEffectiveUserId() && (privateEntry || status.UserId != 0)) ||
+        if ((status.UserId != EffectiveUserId.Value && (privateEntry || status.UserId != 0)) ||
             (status.Mode & 0xF000) != expectedType ||
             (!directory && status.LinkCount != 1) ||
             (privateEntry && permissions != (int)(directory ? DirectoryMode : FileMode)) ||
