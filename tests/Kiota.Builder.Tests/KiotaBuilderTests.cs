@@ -875,6 +875,79 @@ components:
             Assert.Equal(2, returnTypeDefinition.Properties.Count());
         }
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeneratesGoUnionCollectionWithConsistentSerializationTypesAsync(bool usesBackingStore)
+    {
+        var output = Directory.CreateTempSubdirectory();
+        try
+        {
+            var description = Path.Combine(output.FullName, "openapi.yaml");
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await File.WriteAllTextAsync(description, """
+                openapi: 3.0.3
+                info:
+                  title: Example API
+                  version: 1.0.0
+                paths:
+                  /things:
+                    get:
+                      responses:
+                        '200':
+                          description: OK
+                          content:
+                            application/json:
+                              schema:
+                                $ref: '#/components/schemas/envelope'
+                components:
+                  schemas:
+                    envelope:
+                      type: object
+                      properties:
+                        included:
+                          type: array
+                          items:
+                            oneOf:
+                              - $ref: '#/components/schemas/cat'
+                              - $ref: '#/components/schemas/dog'
+                            discriminator:
+                              propertyName: type
+                              mapping:
+                                cat: '#/components/schemas/cat'
+                                dog: '#/components/schemas/dog'
+                    cat:
+                      type: object
+                      properties:
+                        type: { type: string }
+                        meows: { type: boolean }
+                    dog:
+                      type: object
+                      properties:
+                        type: { type: string }
+                        barks: { type: boolean }
+                """, cancellationToken);
+            var configuration = new GenerationConfiguration
+            {
+                Language = GenerationLanguage.Go,
+                ClientNamespaceName = "example.com/repro/client",
+                OpenAPIFilePath = description,
+                OutputPath = Path.Combine(output.FullName, "client"),
+                UsesBackingStore = usesBackingStore,
+            };
+            var builder = new KiotaBuilder(new Mock<ILogger<KiotaBuilder>>().Object, configuration, _httpClient);
+            await builder.GenerateClientAsync(cancellationToken);
+            var model = await File.ReadAllTextAsync(Path.Combine(configuration.OutputPath, "models", "envelope.go"), cancellationToken);
+            Assert.Contains("SetIncluded(value []Envelope_Envelope_includedable)", model);
+            Assert.Contains("res := make([]Envelope_Envelope_includedable, len(val))", model);
+            Assert.Contains("res[i] = v.(Envelope_Envelope_includedable)", model);
+            Assert.DoesNotContain("Parsable(&temp)", model);
+        }
+        finally
+        {
+            output.Delete(true);
+        }
+    }
     [Fact]
     public async Task NamesComponentsInlineSchemasProperlyAsync()
     {

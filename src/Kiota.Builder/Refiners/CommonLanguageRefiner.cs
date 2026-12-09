@@ -1355,7 +1355,13 @@ public abstract class CommonLanguageRefiner : ILanguageRefiner
                 if (!method.IsStatic)
                     inter.AddMethod((CodeMethod)method.Clone());
             }
-            foreach (var mProp in classModelChildItems.OfType<CodeProperty>())
+            // Backed properties were removed from the class but are still used by the accessors and writers.
+            var modelProperties = classModelChildItems.OfType<CodeProperty>()
+                .Concat(classModelChildItems.OfType<CodeMethod>()
+                    .Select(static method => method.AccessedProperty)
+                    .OfType<CodeProperty>())
+                .Distinct();
+            foreach (var mProp in modelProperties)
                 if (mProp.Type is CodeType propertyType &&
                     !propertyType.IsExternal &&
                     propertyType.TypeDefinition is CodeClass propertyClass)
