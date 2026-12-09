@@ -23,7 +23,7 @@ namespace Kiota.Builder.Caching.Tests;
 
 public sealed class DocumentCachingProviderTests : IDisposable
 {
-    private readonly string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"kiota-cache-tests-{Guid.NewGuid():N}");
+    private readonly string temporaryDirectory = Path.Join(Path.GetTempPath(), $"kiota-cache-tests-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -553,7 +553,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         var kiotaDirectory = Path.Join(temporaryDirectory, "kiota");
         Directory.CreateDirectory(kiotaDirectory);
-        var cachePath = Path.Combine(kiotaDirectory, "cache");
+        var cachePath = Path.Join(kiotaDirectory, "cache");
         await File.WriteAllTextAsync(cachePath, "not a directory", TestContext.Current.CancellationToken);
 
         Assert.Throws<IOException>(() => DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
@@ -567,7 +567,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
             Assert.Skip("Windows read-only files reject deletion even when their parent is writable.");
         var cacheDirectory = Path.Join(temporaryDirectory, "kiota", "cache");
         Directory.CreateDirectory(cacheDirectory);
-        var cacheFile = Path.Combine(cacheDirectory, "response.json");
+        var cacheFile = Path.Join(cacheDirectory, "response.json");
         await File.WriteAllTextAsync(cacheFile, ResponsePayload, TestContext.Current.CancellationToken);
         File.SetAttributes(cacheFile, FileAttributes.ReadOnly);
         try
@@ -595,7 +595,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         var workspace = Path.Join(temporaryDirectory, "workspace");
         Directory.CreateDirectory(workspace);
-        var description = Path.Combine(workspace, "openapi.yml");
+        var description = Path.Join(workspace, "openapi.yml");
         await File.WriteAllTextAsync(description, ResponsePayload, TestContext.Current.CancellationToken);
         await CreateDirectoryLinkAsync(link, workspace);
         try
@@ -613,7 +613,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            var startInfo = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            var startInfo = new ProcessStartInfo(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"))
             {
                 UseShellExecute = false,
@@ -848,7 +848,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
         var destination = Path.Join(temporaryDirectory, "workspace");
         var relativeFile = Path.GetRelativePath(link, target);
         Directory.Move(link, destination);
-        var outsideFile = Path.Combine(destination, relativeFile);
+        var outsideFile = Path.Join(destination, relativeFile);
         if (mode == "miss")
             File.Delete(outsideFile);
         else
