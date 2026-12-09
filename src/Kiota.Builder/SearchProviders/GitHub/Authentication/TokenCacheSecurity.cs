@@ -53,7 +53,7 @@ internal static class TokenCacheSecurity
         }
     }
 
-    private static void ValidateTemporaryDirectoryAncestors(string path, CancellationToken cancellationToken)
+    internal static void ValidateTemporaryDirectoryAncestors(string path, CancellationToken cancellationToken)
     {
         var pending = new Stack<string>();
         pending.Push(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
@@ -85,7 +85,7 @@ internal static class TokenCacheSecurity
                 if (OperatingSystem.IsWindows())
                     throw UnsafeStorage();
                 ValidateUnixLinkOwner(current);
-                var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true) ??
+                var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: false) ??
                     throw UnsafeStorage();
                 if (!target.Exists)
                     throw UnsafeStorage();

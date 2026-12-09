@@ -344,6 +344,61 @@ public sealed class DocumentCachingProviderTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CacheAccessRejectsUnprotectedTemporaryAncestorsAsync(bool swapAncestor)
+    {
+        var shared = Path.Join(temporaryDirectory, "shared");
+        var session = Path.Join(shared, "session");
+        var temporaryRoot = Path.Join(session, "temp");
+        Directory.CreateDirectory(temporaryRoot);
+        string? outsideSentinel = null;
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(shared);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+        else
+            File.SetUnixFileMode(shared, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+
+        if (swapAncestor)
+        {
+            Directory.Move(session, Path.Join(shared, "displaced"));
+            var destination = Path.Join(temporaryDirectory, "outside");
+            var outsideRoot = Path.Join(destination, "temp");
+            Directory.CreateDirectory(outsideRoot);
+            outsideSentinel = Path.Join(outsideRoot, "sentinel.json");
+            await File.WriteAllTextAsync(outsideSentinel, "outside sentinel", TestContext.Current.CancellationToken);
+            await CreateDirectoryLinkAsync(session, destination);
+        }
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup("Dispose", ItExpr.IsAny<bool>());
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+            ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ResponsePayload) });
+        using var client = new HttpClient(handler.Object);
+        var provider = new DocumentCachingProvider(client, new Mock<ILogger>().Object, temporaryRoot);
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => provider.GetDocumentAsync(
+                new Uri("https://cache-test.invalid/openapi.yaml"), "generation", "openapi.yaml",
+                cancellationToken: TestContext.Current.CancellationToken));
+            if (outsideSentinel is not null)
+                Assert.Equal("outside sentinel", await File.ReadAllTextAsync(outsideSentinel, TestContext.Current.CancellationToken));
+            handler.Protected().Verify("SendAsync", Times.Never(),
+                ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
+        }
+        finally
+        {
+            if (swapAncestor)
+                Directory.Delete(session);
+        }
+    }
+
+    [Theory]
     [InlineData("cache", false)]
     [InlineData("backup", false)]
     [InlineData("cache", true)]
@@ -454,6 +509,37 @@ public sealed class DocumentCachingProviderTests : IDisposable
 
         Assert.Throws<IOException>(() => DeleteTemporaryData(temporaryRoot, subtree));
         Assert.Equal("synthetic content", await File.ReadAllTextAsync(sentinel, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("cache")]
+    [InlineData("backup")]
+    public async Task CleanupRejectsUnsafeSymlinkHopAncestorsAsync(string subtree)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix chained symbolic-link behavior.");
+            return;
+        }
+        var shared = Path.Join(temporaryDirectory, "shared");
+        Directory.CreateDirectory(shared);
+        File.SetUnixFileMode(shared, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute | UnixFileMode.StickyBit);
+        var unsafeParent = Path.Join(temporaryDirectory, "unsafe");
+        Directory.CreateDirectory(unsafeParent);
+        File.SetUnixFileMode(unsafeParent, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+        var destination = Path.Join(temporaryDirectory, "real-temp");
+        TokenCacheSecurity.EnsureDirectory(Path.Join(destination, "kiota"), false);
+        var target = Path.Join(destination, "kiota", subtree);
+        TokenCacheSecurity.EnsureDirectory(target, false);
+        var sentinel = Path.Join(target, "sentinel.json");
+        await File.WriteAllTextAsync(sentinel, "outside sentinel", TestContext.Current.CancellationToken);
+        var intermediate = Path.Join(unsafeParent, "intermediate");
+        Directory.CreateSymbolicLink(intermediate, destination);
+        var temporaryRoot = Path.Join(shared, "temp");
+        Directory.CreateSymbolicLink(temporaryRoot, intermediate);
+
+        Assert.Throws<IOException>(() => DeleteTemporaryData(temporaryRoot, subtree));
+        Assert.Equal("outside sentinel", await File.ReadAllTextAsync(sentinel, TestContext.Current.CancellationToken));
     }
 
     private static bool DeleteTemporaryData(string temporaryRoot, string subtree) =>
@@ -718,6 +804,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     [SupportedOSPlatform("macos")]
     private static async Task AddMacAclAsync(string target, string permissions)
     {
+        var originalMode = File.GetUnixFileMode(target);
         var startInfo = new ProcessStartInfo("chmod") { UseShellExecute = false };
         startInfo.ArgumentList.Add("+a");
         startInfo.ArgumentList.Add($"everyone allow {permissions}");
@@ -726,7 +813,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
         Assert.NotNull(process);
         await process.WaitForExitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(0, process.ExitCode);
-        Assert.Equal(TokenCacheSecurity.FileMode, File.GetUnixFileMode(target));
+        Assert.Equal(originalMode, File.GetUnixFileMode(target));
     }
 
     [Theory]

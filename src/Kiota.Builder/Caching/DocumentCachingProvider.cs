@@ -121,6 +121,7 @@ public partial class DocumentCachingProvider
 
     private async Task<Stream> GetDocumentInternalAsync(Uri documentUri, string intermediateFolderName, string fileName, bool couldNotDelete, string? accept, CancellationToken token)
     {
+        TokenCacheSecurity.ValidateTemporaryDirectoryAncestors(temporaryDirectory, token);
         var hashedUrl = Convert.ToHexString((HashAlgorithm.Value ?? throw new InvalidOperationException("unable to get hash algorithm")).ComputeHash(Encoding.UTF8.GetBytes(documentUri.ToString()))).Replace("-", string.Empty, StringComparison.OrdinalIgnoreCase);
         var cacheDirectory = Path.GetFullPath(GetCacheDirectory(temporaryDirectory));
         var target = Path.GetFullPath(Path.Combine(cacheDirectory, intermediateFolderName, hashedUrl, fileName));

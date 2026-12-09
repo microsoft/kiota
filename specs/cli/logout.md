@@ -20,7 +20,9 @@ cleanup refuse unsafe directory ownership, permissions, symbolic links and junct
 rather than following them. Every existing ancestor of the configured temporary
 directory must also prevent untrusted rename or replacement of the cleanup path.
 Shared Unix temporary roots are accepted only when protected by the sticky bit, and
-trusted symbolic-link aliases are resolved and validated before cleanup.
+trusted symbolic-link aliases are resolved one hop at a time and validated before
+cleanup. The same ancestor trust checks are applied before normal HTTP cache reads,
+expiry handling and writes.
 
 The HTTP cache also rejects rooted/traversing path components, symbolic links and
 junctions when reading or writing responses. Cache directories and existing files
