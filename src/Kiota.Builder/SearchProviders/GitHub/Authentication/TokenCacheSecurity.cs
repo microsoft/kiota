@@ -385,6 +385,8 @@ internal static class TokenCacheSecurity
 
     private static void ClearMacAcl(SafeFileHandle handle)
     {
+        if (!OperatingSystem.IsMacOS())
+            throw new PlatformNotSupportedException("Extended access-control cleanup is supported only on macOS.");
         var emptyAcl = MacInitAcl(1);
         if (emptyAcl == IntPtr.Zero)
             throw new IOException("Unable to establish private credential-cache access controls.", new Win32Exception(Marshal.GetLastPInvokeError()));
