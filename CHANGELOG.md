@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `kiota show --search-key` and `kiota download` display the resolved OpenAPI description URL and require confirmation before fetching it. Use `--yes` in CI/scripts; redirected or unavailable stdin, EOF, and cancellation otherwise stop the download. Registry metadata requests still precede confirmation.
 - Fixed a race during parallel model generation where a derived model could find its parent before the parent's build lifecycle was registered.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.

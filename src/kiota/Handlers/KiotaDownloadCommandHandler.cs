@@ -14,6 +14,11 @@ namespace kiota.Handlers;
 
 internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
 {
+    public required Option<bool> YesOption
+    {
+        get; init;
+    }
+    internal SpecDownloadConfirmation DownloadConfirmation { get; init; } = new();
     private readonly KeyValuePair<string, object?>[] _commonTags =
     [
         new(TelemetryLabels.TagCommandName, "download"),
@@ -89,9 +94,8 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
 
             try
             {
-                var searcher = await GetKiotaSearcherAsync(loggerFactory, cancellationToken).ConfigureAwait(false);
-                var results = await searcher.SearchAsync(searchTerm, version, cancellationToken).ConfigureAwait(false);
-                var result = await SaveResultsAsync(searchTerm, version, results, logger, cancellationToken);
+                var results = await SearchAsync(searchTerm, version, loggerFactory, cancellationToken).ConfigureAwait(false);
+                var result = await SaveResultsAsync(searchTerm, version, results, parseResult.GetValue(YesOption), logger, cancellationToken);
                 invokeActivity?.SetStatus(ActivityStatusCode.Ok);
                 return result;
             }
@@ -113,16 +117,24 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             }
         }
     }
-    private async Task<int> SaveResultsAsync(string searchTerm, string version, IDictionary<string, SearchResult> results, ILogger logger, CancellationToken cancellationToken)
+    private async Task<int> SaveResultsAsync(string searchTerm, string version, IDictionary<string, SearchResult> results, bool assumeYes, ILogger logger, CancellationToken cancellationToken)
     {
         if (!results.Any())
         {
             DisplayError("No matching result found, use the search command to find the right key");
             return 1;
         }
-        else if (results.Any() && !string.IsNullOrEmpty(searchTerm) && searchTerm.Contains(KiotaSearcher.ProviderSeparator) && results.ContainsKey(searchTerm))
+        else if (!string.IsNullOrEmpty(searchTerm) && searchTerm.Contains(KiotaSearcher.ProviderSeparator) && results.TryGetValue(searchTerm, out var selectedResult))
         {
-            var (path, statusCode) = await SaveResultAsync(results.First(), logger, cancellationToken);
+            var descriptionUrl = selectedResult.DescriptionUrl;
+            if (descriptionUrl is null)
+            {
+                logger.LogCritical("The description could not be found");
+                return 1;
+            }
+            if (!await DownloadConfirmation.ConfirmAsync(descriptionUrl, assumeYes, cancellationToken).ConfigureAwait(false))
+                return 1;
+            var (path, statusCode) = await SaveResultAsync(descriptionUrl, logger, cancellationToken);
             if (statusCode == 0)
             {
                 DisplaySuccess($"File successfully downloaded to {path}");
@@ -137,20 +149,15 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             return 1;
         }
     }
-    private async Task<(string, int)> SaveResultAsync(KeyValuePair<string, SearchResult> result, ILogger logger, CancellationToken cancellationToken)
+    private async Task<(string, int)> SaveResultAsync(Uri descriptionUrl, ILogger logger, CancellationToken cancellationToken)
     {
         string path;
-        if (result.Value.DescriptionUrl is null)
-        {
-            logger.LogCritical("The description could not be found");
-            return (string.Empty, 1);
-        }
         try
         {
             Console.WriteLine($"output path: {Configuration.Download.OutputPath}");
             var defaultOutputPath = new DownloadConfiguration().OutputPath.Replace('/', Path.DirectorySeparatorChar);
             var defaultExtension = Path.GetExtension(defaultOutputPath)[1..];
-            var fileExtension = Path.GetExtension(result.Value.DescriptionUrl.ToString())[1..];
+            var fileExtension = Path.GetExtension(descriptionUrl.ToString())[1..];
             if (Configuration.Download.OutputPath.Equals(defaultOutputPath, StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrEmpty(fileExtension) &&
                 !fileExtension.Equals(defaultExtension, StringComparison.OrdinalIgnoreCase))
@@ -187,7 +194,7 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
         {
             ClearCache = true,
         };
-        await using var document = await cacheProvider.GetDocumentAsync(result.Value.DescriptionUrl, "download", Path.GetFileName(path), cancellationToken: cancellationToken);
+        await using var document = await cacheProvider.GetDocumentAsync(descriptionUrl, "download", Path.GetFileName(path), cancellationToken: cancellationToken);
         await using var fileStream = File.Create(path);
         await document.CopyToAsync(fileStream, cancellationToken);
         await fileStream.FlushAsync(cancellationToken);
