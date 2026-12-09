@@ -38,7 +38,7 @@ public partial class DocumentCachingProvider
         Logger = logger;
         this.temporaryDirectory = Path.GetFullPath(temporaryDirectory);
     }
-    private static string GetCacheDirectory(string temporaryDirectory) => Path.Combine(temporaryDirectory, Constants.TempDirectoryName, "cache");
+    private static string GetCacheDirectory(string temporaryDirectory) => Path.Join(temporaryDirectory, Constants.TempDirectoryName, "cache");
 
     public static bool DeleteCache(CancellationToken cancellationToken = default)
     {
@@ -100,7 +100,7 @@ public partial class DocumentCachingProvider
         var current = temporaryDirectory;
         foreach (var segment in new[] { Constants.TempDirectoryName, "cache", intermediateFolderName, hashedUrl })
         {
-            current = Path.Combine(current, segment);
+            current = Path.Join(current, segment);
             if (!TokenCacheSecurity.EnsureDirectory(current, false, false))
                 TokenCacheSecurity.EnsureDirectory(current, false);
         }
@@ -124,7 +124,7 @@ public partial class DocumentCachingProvider
         TokenCacheSecurity.ValidateTemporaryDirectoryAncestors(temporaryDirectory, token);
         var hashedUrl = Convert.ToHexString((HashAlgorithm.Value ?? throw new InvalidOperationException("unable to get hash algorithm")).ComputeHash(Encoding.UTF8.GetBytes(documentUri.ToString()))).Replace("-", string.Empty, StringComparison.OrdinalIgnoreCase);
         var cacheDirectory = Path.GetFullPath(GetCacheDirectory(temporaryDirectory));
-        var target = Path.GetFullPath(Path.Combine(cacheDirectory, intermediateFolderName, hashedUrl, fileName));
+        var target = Path.GetFullPath(Path.Join(cacheDirectory, intermediateFolderName, hashedUrl, fileName));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!target.StartsWith(cacheDirectory + Path.DirectorySeparatorChar, comparison))
             throw new InvalidOperationException("The document cache path resolves outside the cache directory.");

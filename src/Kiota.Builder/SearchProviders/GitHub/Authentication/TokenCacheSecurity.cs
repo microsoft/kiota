@@ -472,7 +472,7 @@ internal static class TokenCacheSecurity
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern IntPtr MacInitAcl(int count);
 
-    [DllImport("libc", EntryPoint = "acl_set_fd_np", SetLastError = true)]
+    [DllImport("libc", EntryPoint = "acl_set_fd", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int MacSetFdAcl(SafeFileHandle handle, IntPtr acl);
 
