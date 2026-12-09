@@ -431,27 +431,58 @@ public partial class KiotaBuilder
     internal static void CleanupOperationIdForPlugins(OpenApiDocument document)
     {
         if (document.Paths is null) return;
-        foreach (var (pathItem, operation) in document.Paths.SelectMany(static path => path.Value.Operations?.Select(value => new Tuple<string, KeyValuePair<NetHttpMethod, OpenApiOperation>>(path.Key, value)) ?? []))
+        var operationsById = document.Paths
+            .SelectMany(static path => path.Value.Operations?.Select(operation => (Path: path.Key, Method: operation.Key, Operation: operation.Value)) ?? [])
+            .Select(static entry =>
+            {
+                var isGenerated = string.IsNullOrEmpty(entry.Operation.OperationId);
+                var id = isGenerated ? GetDerivedPluginOperationId(entry.Path, entry.Method) : entry.Operation.OperationId!;
+                return (entry.Path, entry.Method, entry.Operation, IsGenerated: isGenerated, Id: PluginOperationIdCleanupRegex().Replace(id, "_"));
+            })
+            .ToLookup(static entry => entry.Id, StringComparer.OrdinalIgnoreCase);
+        // Reserve all normalized IDs before assigning suffixes, including IDs that already end in a numeric suffix.
+        var reservedIds = operationsById.Select(static group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in operationsById)
         {
-            if (string.IsNullOrEmpty(operation.Value.OperationId))
+            var supplied = group.Where(static entry => !entry.IsGenerated).Take(2).ToArray();
+            if (supplied.Length > 1)
+                throw new InvalidOperationException($"Plugin operation IDs '{supplied[0].Operation.OperationId}' ({supplied[0].Method} {supplied[0].Path}) and '{supplied[1].Operation.OperationId}' ({supplied[1].Method} {supplied[1].Path}) conflict after normalization. Specify distinct operation IDs, ignoring case.");
+
+            var baseIdAvailable = supplied.Length == 0;
+            if (!baseIdAvailable)
+                supplied[0].Operation.OperationId = supplied[0].Id;
+            var suffix = 2;
+            foreach (var entry in group.Where(static entry => entry.IsGenerated)
+                         .OrderBy(static entry => entry.Path, StringComparer.Ordinal)
+                         .ThenBy(static entry => entry.Method.Method, StringComparer.Ordinal))
             {
-                var stringBuilder = new StringBuilder();
-                foreach (var segment in pathItem.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+                var id = entry.Id;
+                if (!baseIdAvailable)
                 {
-                    if (segment.IsPathSegmentWithSingleSimpleParameter())
-                        stringBuilder.Append("item");
-                    else if (!string.IsNullOrEmpty(segment.Trim()))
-                        stringBuilder.Append(segment.ToLowerInvariant());
-                    stringBuilder.Append('_');
+                    do
+                    {
+                        id = $"{entry.Id}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+                        suffix++;
+                    } while (!reservedIds.Add(id));
                 }
-                stringBuilder.Append(operation.Key.ToString().ToLowerInvariant());
-                operation.Value.OperationId = stringBuilder.ToString();
-            }
-            else
-            {
-                operation.Value.OperationId = PluginOperationIdCleanupRegex().Replace(operation.Value.OperationId, "_");//replace non-alphanumeric characters with _
+                entry.Operation.OperationId = id;
+                baseIdAvailable = false;
             }
         }
+    }
+    private static string GetDerivedPluginOperationId(string path, NetHttpMethod method)
+    {
+        var stringBuilder = new StringBuilder();
+        foreach (var segment in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.IsPathSegmentWithSingleSimpleParameter())
+                stringBuilder.Append("item");
+            else if (!string.IsNullOrEmpty(segment.Trim()))
+                stringBuilder.Append(segment.ToLowerInvariant());
+            stringBuilder.Append('_');
+        }
+        stringBuilder.Append(method.Method.ToLowerInvariant());
+        return stringBuilder.ToString();
     }
     internal void FilterPathsByPatterns(OpenApiDocument doc)
     {
@@ -2498,8 +2529,9 @@ public partial class KiotaBuilder
         var includeAdditionalDataProperties = config.IncludeAdditionalData && (schema.AdditionalPropertiesAllowed || schema.AdditionalProperties is not null);
         AddSerializationMembers(newClassStub, includeAdditionalDataProperties, config.UsesBackingStore, static s => s);
 
-        var newClass = currentNamespace.AddClass(newClassStub).First();
+        // Other threads must be able to find the lifecycle as soon as the class is visible.
         var lifecycle = classLifecycles.GetOrAdd(currentNamespace.Name + "." + declarationName, static n => new());
+        var newClass = currentNamespace.AddClass(newClassStub).First();
         if (!lifecycle.IsPropertiesBuilt() && !lifecycle.IsPropertiesBuildingInProgress())
         {
             try
