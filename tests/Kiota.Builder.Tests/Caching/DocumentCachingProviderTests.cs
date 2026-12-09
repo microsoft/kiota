@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using kiota.Rpc;
 using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
+using Kiota.Builder.WorkspaceManagement;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Moq.Protected;
@@ -341,6 +342,124 @@ public sealed class DocumentCachingProviderTests : IDisposable
         Assert.False(DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
         Assert.False(Directory.Exists(temporaryDirectory));
     }
+
+    [Theory]
+    [InlineData("cache", false)]
+    [InlineData("backup", false)]
+    [InlineData("cache", true)]
+    [InlineData("backup", true)]
+    public async Task CleanupRejectsUnprotectedTemporaryAncestorsAsync(string subtree, bool swapAncestor)
+    {
+        var shared = Path.Join(temporaryDirectory, "shared");
+        var session = Path.Join(shared, "session");
+        var temporaryRoot = Path.Join(session, "temp");
+        TokenCacheSecurity.EnsureDirectory(Path.Join(temporaryRoot, "kiota"), false);
+        var target = Path.Join(temporaryRoot, "kiota", subtree);
+        TokenCacheSecurity.EnsureDirectory(target, false);
+        var original = Path.Join(target, "sentinel.json");
+        await File.WriteAllTextAsync(original, "original sentinel", TestContext.Current.CancellationToken);
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(shared);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+        else
+            File.SetUnixFileMode(shared, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+
+        string? outside = null;
+        if (swapAncestor)
+        {
+            var displaced = Path.Join(shared, "displaced");
+            Directory.Move(session, displaced);
+            original = Path.Join(displaced, "temp", "kiota", subtree, "sentinel.json");
+            var destination = Path.Join(temporaryDirectory, "outside");
+            var outsideRoot = Path.Join(destination, "temp");
+            TokenCacheSecurity.EnsureDirectory(Path.Join(outsideRoot, "kiota"), false);
+            var outsideTarget = Path.Join(outsideRoot, "kiota", subtree);
+            TokenCacheSecurity.EnsureDirectory(outsideTarget, false);
+            outside = Path.Join(outsideTarget, "sentinel.json");
+            await File.WriteAllTextAsync(outside, "outside sentinel", TestContext.Current.CancellationToken);
+            await CreateDirectoryLinkAsync(session, destination);
+        }
+        try
+        {
+            Assert.Throws<IOException>(() => DeleteTemporaryData(temporaryRoot, subtree));
+            Assert.Equal("original sentinel", await File.ReadAllTextAsync(original, TestContext.Current.CancellationToken));
+            if (outside is not null)
+                Assert.Equal("outside sentinel", await File.ReadAllTextAsync(outside, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            if (swapAncestor)
+                Directory.Delete(session);
+        }
+    }
+
+    [Theory]
+    [InlineData("cache", false)]
+    [InlineData("backup", false)]
+    [InlineData("cache", true)]
+    [InlineData("backup", true)]
+    public async Task CleanupAcceptsStickyUnixAncestorsAndProtectedAliasesAsync(string subtree, bool alias)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix sticky-directory and protected symbolic-link behavior.");
+            return;
+        }
+        var shared = Path.Join(temporaryDirectory, "shared");
+        Directory.CreateDirectory(shared);
+        File.SetUnixFileMode(shared, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute | UnixFileMode.StickyBit);
+        var temporaryRoot = Path.Join(shared, "temp");
+        var destination = alias ? Path.Join(temporaryDirectory, "real-temp") : temporaryRoot;
+        TokenCacheSecurity.EnsureDirectory(Path.Join(destination, "kiota"), false);
+        var target = Path.Join(destination, "kiota", subtree);
+        TokenCacheSecurity.EnsureDirectory(target, false);
+        await File.WriteAllTextAsync(Path.Join(target, "sentinel.json"), "synthetic content", TestContext.Current.CancellationToken);
+        if (alias)
+            Directory.CreateSymbolicLink(temporaryRoot, destination);
+        try
+        {
+            Assert.True(DeleteTemporaryData(temporaryRoot, subtree));
+            Assert.False(Directory.Exists(target));
+            Assert.True(Directory.Exists(destination));
+        }
+        finally
+        {
+            if (alias)
+                Directory.Delete(temporaryRoot);
+        }
+    }
+
+    [Theory]
+    [InlineData("cache")]
+    [InlineData("backup")]
+    public async Task CleanupRejectsMacAncestorAclMutationGrantsAsync(string subtree)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("Darwin ancestor ACL rename protection.");
+            return;
+        }
+        var temporaryRoot = Path.Join(temporaryDirectory, "temp");
+        TokenCacheSecurity.EnsureDirectory(Path.Join(temporaryRoot, "kiota"), false);
+        var target = Path.Join(temporaryRoot, "kiota", subtree);
+        TokenCacheSecurity.EnsureDirectory(target, false);
+        var sentinel = Path.Join(target, "sentinel.json");
+        await File.WriteAllTextAsync(sentinel, "synthetic content", TestContext.Current.CancellationToken);
+        await AddMacAclAsync(temporaryDirectory, "delete_child");
+
+        Assert.Throws<IOException>(() => DeleteTemporaryData(temporaryRoot, subtree));
+        Assert.Equal("synthetic content", await File.ReadAllTextAsync(sentinel, TestContext.Current.CancellationToken));
+    }
+
+    private static bool DeleteTemporaryData(string temporaryRoot, string subtree) =>
+        subtree == "cache"
+            ? DocumentCachingProvider.DeleteCache(temporaryRoot, TestContext.Current.CancellationToken)
+            : WorkspaceManagementService.DeleteBackups(temporaryRoot, TestContext.Current.CancellationToken);
 
     [Fact]
     public async Task ReportsInvalidCacheDirectoryInsteadOfSkippingItAsync()

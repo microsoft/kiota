@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -25,6 +26,7 @@ internal static class TokenCacheSecurity
             throw new ArgumentException("The temporary directory must be fully qualified.", nameof(temporaryDirectory));
         if (directoryName is not ("cache" or "backup"))
             throw new ArgumentOutOfRangeException(nameof(directoryName));
+        ValidateTemporaryDirectoryAncestors(temporaryDirectory, cancellationToken);
         var kiotaDirectory = Path.Join(temporaryDirectory, Constants.TempDirectoryName);
         // A system temp directory can be shared. Validate each owned directory before traversing it.
         if (!EnsureDirectory(kiotaDirectory, false, false))
@@ -49,6 +51,76 @@ internal static class TokenCacheSecurity
             Directory.Delete(path);
             return true;
         }
+    }
+
+    private static void ValidateTemporaryDirectoryAncestors(string path, CancellationToken cancellationToken)
+    {
+        var pending = new Stack<string>();
+        pending.Push(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
+        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        while (pending.TryPop(out var current))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!visited.Add(current))
+                continue;
+            var parent = Directory.GetParent(current);
+            if (parent is not null)
+                pending.Push(parent.FullName);
+
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(current);
+            }
+            catch (FileNotFoundException)
+            {
+                continue;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                continue;
+            }
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                if (OperatingSystem.IsWindows())
+                    throw UnsafeStorage();
+                ValidateUnixLinkOwner(current);
+                var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true) ??
+                    throw UnsafeStorage();
+                if (!target.Exists)
+                    throw UnsafeStorage();
+                pending.Push(Path.TrimEndingDirectorySeparator(target.FullName));
+                continue;
+            }
+            if ((attributes & FileAttributes.Directory) == 0)
+                throw UnsafeStorage();
+            if (OperatingSystem.IsWindows())
+                ValidateWindows(new DirectoryInfo(current).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), false);
+            else
+                ValidateUnixAncestor(GetUnixStatusWithAcl(current, false));
+        }
+    }
+
+    private static void ValidateUnixLinkOwner(string path)
+    {
+        var status = GetUnixStatus(path);
+        var effectiveUserId = GetEffectiveUserId();
+        if ((status.Mode & 0xF000) != 0xA000 || status.UserId != effectiveUserId && status.UserId != 0)
+            throw UnsafeStorage();
+    }
+
+    private static void ValidateUnixAncestor(UnixStatus status)
+    {
+        var permissions = status.Mode & 0xFFF;
+        var effectiveUserId = GetEffectiveUserId();
+        const int stickyBit = 0x200;
+        const int privilegedBits = 0xC00;
+        const int groupOrOtherWrite = 0x12;
+        if (status.UserId != effectiveUserId && status.UserId != 0 ||
+            (status.Mode & 0xF000) != 0x4000 ||
+            (permissions & privilegedBits) != 0 ||
+            (permissions & groupOrOtherWrite) != 0 && (permissions & stickyBit) == 0)
+            throw UnsafeStorage();
     }
 
     internal static bool EnsureDirectory(string path, bool privateDirectory, bool createIfMissing = true)

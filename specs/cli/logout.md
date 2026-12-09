@@ -17,7 +17,10 @@ Cleanup failures are reported rather than treated as a successful logout. Close
 other Kiota processes before logging out: active operations can need rollback
 snapshots, hold cache files open or populate temporary data again. Cache and backup
 cleanup refuse unsafe directory ownership, permissions, symbolic links and junctions
-rather than following them.
+rather than following them. Every existing ancestor of the configured temporary
+directory must also prevent untrusted rename or replacement of the cleanup path.
+Shared Unix temporary roots are accepted only when protected by the sticky bit, and
+trusted symbolic-link aliases are resolved and validated before cleanup.
 
 The HTTP cache also rejects rooted/traversing path components, symbolic links and
 junctions when reading or writing responses. Cache directories and existing files
