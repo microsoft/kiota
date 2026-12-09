@@ -194,7 +194,7 @@ internal static class TokenCacheSecurity
             security.AddAccessRule(new FileSystemAccessRule(CurrentUser, FileSystemRights.FullControl, AccessControlType.Allow));
             return new FileInfo(path).Create(System.IO.FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, options, security);
         }
-        return new FileStream(path, new FileStreamOptions
+        var stream = new FileStream(path, new FileStreamOptions
         {
             Mode = System.IO.FileMode.CreateNew,
             Access = FileAccess.Write,
@@ -202,6 +202,20 @@ internal static class TokenCacheSecurity
             Options = options,
             UnixCreateMode = FileMode,
         });
+        try
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                ClearMacAcl(stream.SafeFileHandle);
+                ValidateUnix(GetUnixStatus(stream.SafeFileHandle), false, true);
+            }
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The returned FileStream owns the native SafeFileHandle; failure paths dispose it.")]
@@ -369,6 +383,22 @@ internal static class TokenCacheSecurity
         }
     }
 
+    private static void ClearMacAcl(SafeFileHandle handle)
+    {
+        var emptyAcl = MacInitAcl(1);
+        if (emptyAcl == IntPtr.Zero)
+            throw new IOException("Unable to establish private credential-cache access controls.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        try
+        {
+            if (MacSetFdAcl(handle, emptyAcl) != 0)
+                throw new IOException("Unable to establish private credential-cache access controls.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+        finally
+        {
+            _ = MacFreeAcl(emptyAcl);
+        }
+    }
+
     private static UnixStatus GetLinuxStatus(int descriptor, string path, int flags)
     {
         try
@@ -435,6 +465,14 @@ internal static class TokenCacheSecurity
     [DllImport("libc", EntryPoint = "acl_get_fd_np", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern IntPtr MacGetFdAcl(SafeFileHandle handle, int type);
+
+    [DllImport("libc", EntryPoint = "acl_init", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern IntPtr MacInitAcl(int count);
+
+    [DllImport("libc", EntryPoint = "acl_set_fd_np", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MacSetFdAcl(SafeFileHandle handle, IntPtr acl);
 
     [DllImport("libc", EntryPoint = "acl_get_entry", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

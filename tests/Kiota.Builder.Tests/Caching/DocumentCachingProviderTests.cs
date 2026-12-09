@@ -772,6 +772,27 @@ public sealed class DocumentCachingProviderTests : IDisposable
         TokenCacheSecurity.ValidateFile(target);
     }
 
+    [Fact]
+    public async Task NewlyCreatedMacCacheFileHasNoInheritedAclAsync()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("Darwin extended ACL inheritance.");
+            return;
+        }
+        var directory = Path.Join(temporaryDirectory, "kiota", "cache");
+        TokenCacheSecurity.EnsureDirectory(directory, false);
+        await AddMacAclAsync(directory, "read,readattr,readextattr,readsecurity,file_inherit");
+        var target = Path.Join(directory, "response.json");
+
+        await using (var stream = TokenCacheSecurity.CreateFile(target))
+        {
+            TokenCacheSecurity.ValidateFile(target);
+            await stream.WriteAsync("response payload"u8.ToArray(), TestContext.Current.CancellationToken);
+        }
+        Assert.Equal("response payload", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+    }
+
     [Theory]
     [InlineData("write")]
     [InlineData("append")]
