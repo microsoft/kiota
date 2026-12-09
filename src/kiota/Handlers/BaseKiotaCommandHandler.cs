@@ -6,6 +6,7 @@ using Kiota.Builder;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
 using Kiota.Builder.Logging;
+using Kiota.Builder.SearchProviders;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -70,7 +71,7 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
         return configObject;
     });
 
-    protected HttpClient GetHttpClient()
+    protected virtual HttpClient GetHttpClient()
     {
         var httpClientHandler = new HttpClientHandler();
         if (Configuration.Generation.DisableSSLValidation)
@@ -122,6 +123,11 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
             (_, _) => (null, (CancellationToken cts) => Task.FromResult(false))
         };
         return new KiotaSearcher(logger, Configuration.Search, httpClient, provider, callback);
+    }
+    protected virtual async Task<IDictionary<string, SearchResult>> SearchAsync(string searchTerm, string version, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    {
+        var searcher = await GetKiotaSearcherAsync(loggerFactory, cancellationToken).ConfigureAwait(false);
+        return await searcher.SearchAsync(searchTerm, version, cancellationToken).ConfigureAwait(false);
     }
     protected async Task CheckForNewVersionAsync(ILogger logger, CancellationToken cancellationToken)
     {

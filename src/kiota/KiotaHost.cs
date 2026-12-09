@@ -188,6 +188,7 @@ public static partial class KiotaHost
         var clearCacheOption = GetClearCacheOption(defaultGenerationConfiguration.ClearCache);
         var allowedExternalOriginsOption = GetAllowedExternalOriginsOption(defaultGenerationConfiguration.AllowedExternalOrigins);
         var searchTermOption = GetSearchKeyOption();
+        var yesOption = GetYesOption();
         var maxDepthOption = new Option<uint>("--max-depth")
         {
             DefaultValueFactory = _ => 5u,
@@ -196,6 +197,7 @@ public static partial class KiotaHost
         maxDepthOption.Aliases.Add("--m-d");
         var disableSSLValidationOption = GetDisableSSLValidationOption(defaultGenerationConfiguration.DisableSSLValidation);
         var displayCommand = new Command("show", "Displays the API tree in a given description."){
+            yesOption,
             searchTermOption,
             logLevelOption,
             versionOption,
@@ -210,6 +212,7 @@ public static partial class KiotaHost
         };
         displayCommand.Action = new KiotaShowCommandHandler
         {
+            YesOption = yesOption,
             SearchTermOption = searchTermOption,
             LogLevelOption = logLevelOption,
             VersionOption = versionOption,
@@ -259,6 +262,7 @@ public static partial class KiotaHost
             Description = "The search result key to download the description for. Use the search command to get the key.",
         };
         var defaultConfiguration = new DownloadConfiguration();
+        var yesOption = GetYesOption();
 
         var logLevelOption = GetLogLevelOption();
 
@@ -273,6 +277,7 @@ public static partial class KiotaHost
         var disableSSLValidationOption = GetDisableSSLValidationOption(defaultConfiguration.DisableSSLValidation);
 
         var searchCommand = new Command("download", "Downloads an OpenAPI description from multiple registries."){
+            yesOption,
             keyArgument,
             logLevelOption,
             clearCacheOption,
@@ -283,6 +288,7 @@ public static partial class KiotaHost
         };
         searchCommand.Action = new KiotaDownloadCommandHandler
         {
+            YesOption = yesOption,
             SearchTermArgument = keyArgument,
             LogLevelOption = logLevelOption,
             ClearCacheOption = clearCacheOption,
@@ -294,6 +300,10 @@ public static partial class KiotaHost
         };
         return searchCommand;
     }
+    private static Option<bool> GetYesOption() => new("--yes")
+    {
+        Description = "Skip confirmation before downloading the resolved OpenAPI description URL. Required for non-interactive search-key downloads.",
+    };
     private static Option<string> GetVersionOption()
     {
         var versionOption = new Option<string>("--version")
