@@ -259,7 +259,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
         var log = await File.ReadAllTextAsync(Path.Join(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
         Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", log, StringComparison.Ordinal);
         Assert.DoesNotContain("synthetic-", log, StringComparison.Ordinal);
-        Assert.Empty(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(Path.Join(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
         handler.Protected().Verify("SendAsync", Times.Once(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
     }
 
@@ -314,18 +314,18 @@ public sealed class DocumentCachingProviderTests : IDisposable
         }
         var preservedFiles = new[]
         {
-            Path.Combine(temporaryDirectory, "kiota", "backup", "workspace.json"),
-            Path.Combine(temporaryDirectory, "kiota", "auth", "synthetic-token.txt"),
-            Path.Combine(temporaryDirectory, ".kiota", "documents", "client", "openapi.yml"),
-            Path.Combine(temporaryDirectory, "download", "openapi.yml"),
-            Path.Combine(temporaryDirectory, "generated", "client.cs"),
+            Path.Join(temporaryDirectory, "kiota", "backup", "workspace.json"),
+            Path.Join(temporaryDirectory, "kiota", "auth", "synthetic-token.txt"),
+            Path.Join(temporaryDirectory, ".kiota", "documents", "client", "openapi.yml"),
+            Path.Join(temporaryDirectory, "download", "openapi.yml"),
+            Path.Join(temporaryDirectory, "generated", "client.cs"),
         };
         foreach (var file in preservedFiles)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             await File.WriteAllTextAsync(file, "synthetic content", TestContext.Current.CancellationToken);
         }
-        var cacheDirectory = Path.Combine(temporaryDirectory, "kiota", "cache");
+        var cacheDirectory = Path.Join(temporaryDirectory, "kiota", "cache");
         Assert.Equal(4, Directory.GetFiles(cacheDirectory, "*", SearchOption.AllDirectories).Length);
 
         Assert.True(DocumentCachingProvider.DeleteCache(temporaryDirectory, TestContext.Current.CancellationToken));
@@ -550,7 +550,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     [Fact]
     public async Task ReportsInvalidCacheDirectoryInsteadOfSkippingItAsync()
     {
-        var kiotaDirectory = Path.Combine(temporaryDirectory, "kiota");
+        var kiotaDirectory = Path.Join(temporaryDirectory, "kiota");
         Directory.CreateDirectory(kiotaDirectory);
         var cachePath = Path.Combine(kiotaDirectory, "cache");
         await File.WriteAllTextAsync(cachePath, "not a directory", TestContext.Current.CancellationToken);
@@ -564,7 +564,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         if (!OperatingSystem.IsWindows())
             Assert.Skip("Windows read-only files reject deletion even when their parent is writable.");
-        var cacheDirectory = Path.Combine(temporaryDirectory, "kiota", "cache");
+        var cacheDirectory = Path.Join(temporaryDirectory, "kiota", "cache");
         Directory.CreateDirectory(cacheDirectory);
         var cacheFile = Path.Combine(cacheDirectory, "response.json");
         await File.WriteAllTextAsync(cacheFile, ResponsePayload, TestContext.Current.CancellationToken);
@@ -587,12 +587,12 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         var link = level switch
         {
-            0 => Path.Combine(temporaryDirectory, "kiota"),
-            1 => Path.Combine(temporaryDirectory, "kiota", "cache"),
-            _ => Path.Combine(temporaryDirectory, "kiota", "cache", "search"),
+            0 => Path.Join(temporaryDirectory, "kiota"),
+            1 => Path.Join(temporaryDirectory, "kiota", "cache"),
+            _ => Path.Join(temporaryDirectory, "kiota", "cache", "search"),
         };
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-        var workspace = Path.Combine(temporaryDirectory, "workspace");
+        var workspace = Path.Join(temporaryDirectory, "workspace");
         Directory.CreateDirectory(workspace);
         var description = Path.Combine(workspace, "openapi.yml");
         await File.WriteAllTextAsync(description, ResponsePayload, TestContext.Current.CancellationToken);
@@ -670,7 +670,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         await using var result = await provider.GetDocumentAsync(new Uri("https://cache-test.invalid/description.json"),
             "generation", "description.json", cancellationToken: TestContext.Current.CancellationToken);
-        return Assert.Single(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+        return Assert.Single(Directory.GetFiles(Path.Join(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
     }
 
     [Theory]
@@ -839,12 +839,12 @@ public sealed class DocumentCachingProviderTests : IDisposable
         var target = await PopulateCacheAsync(provider);
         var link = level switch
         {
-            0 => Path.Combine(temporaryDirectory, "kiota"),
-            1 => Path.Combine(temporaryDirectory, "kiota", "cache"),
+            0 => Path.Join(temporaryDirectory, "kiota"),
+            1 => Path.Join(temporaryDirectory, "kiota", "cache"),
             2 => Path.GetDirectoryName(Path.GetDirectoryName(target))!,
             _ => Path.GetDirectoryName(target)!,
         };
-        var destination = Path.Combine(temporaryDirectory, "workspace");
+        var destination = Path.Join(temporaryDirectory, "workspace");
         var relativeFile = Path.GetRelativePath(link, target);
         Directory.Move(link, destination);
         var outsideFile = Path.Combine(destination, relativeFile);
@@ -883,7 +883,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
         var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
         var target = await PopulateCacheAsync(provider);
         File.Delete(target);
-        var outsideFile = Path.Combine(temporaryDirectory, "outside.json");
+        var outsideFile = Path.Join(temporaryDirectory, "outside.json");
         if (!dangling)
             await File.WriteAllTextAsync(outsideFile, "outside sentinel", TestContext.Current.CancellationToken);
         File.CreateSymbolicLink(target, outsideFile);
@@ -915,7 +915,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
     {
         var provider = new DocumentCachingProvider(HttpClientInstance.Value, new Mock<ILogger>().Object, temporaryDirectory);
         var target = await PopulateCacheAsync(provider);
-        var unsafePath = directory ? Path.Combine(temporaryDirectory, "kiota") : target;
+        var unsafePath = directory ? Path.Join(temporaryDirectory, "kiota") : target;
         if (OperatingSystem.IsWindows())
         {
             var sid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
