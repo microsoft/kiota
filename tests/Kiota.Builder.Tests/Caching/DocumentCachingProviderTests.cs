@@ -119,7 +119,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
             using var reader = new StreamReader(stream);
             Assert.Equal(ResponsePayload, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
         }
-        var cachedFile = Assert.Single(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
+        var cachedFile = Assert.Single(Directory.GetFiles(Path.Join(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
         Assert.Equal(ResponsePayload, await File.ReadAllTextAsync(cachedFile, TestContext.Current.CancellationToken));
         handler.Protected().Verify("SendAsync", Times.Once(), ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>());
     }
@@ -163,7 +163,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
             .ThrowsAsync(new HttpRequestException(HttpRequestError.HttpProtocolError, $"Failed request: {uri}",
                 new InvalidOperationException("Bearer synthetic-response-secret"), HttpStatusCode.Unauthorized));
         using var client = new HttpClient(handler.Object);
-        var logDirectory = Path.Combine(temporaryDirectory, "diagnostics");
+        var logDirectory = Path.Join(temporaryDirectory, "diagnostics");
         using (var logger = new FileLogLogger(logDirectory, logLevel, "test"))
         {
             var provider = new DocumentCachingProvider(client, logger, temporaryDirectory);
@@ -181,7 +181,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
             activity.AddException(exception);
             Assert.DoesNotContain("synthetic-", string.Join(" ", activity.Events.SelectMany(entry => entry.Tags).Select(tag => tag.Value)), StringComparison.Ordinal);
         }
-        var log = await File.ReadAllTextAsync(Path.Combine(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
+        var log = await File.ReadAllTextAsync(Path.Join(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
         Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", log);
         Assert.DoesNotContain("synthetic-", log, StringComparison.Ordinal);
         handler.Protected().Verify("SendAsync", Times.Once(),
@@ -224,7 +224,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
                 return responseBody ? Task.FromResult(response) : Task.FromException<HttpResponseMessage>(CreateCancellation(token));
             });
         using var client = new HttpClient(handler.Object);
-        var logDirectory = Path.Combine(temporaryDirectory, "diagnostics");
+        var logDirectory = Path.Join(temporaryDirectory, "diagnostics");
         using (var logger = new FileLogLogger(logDirectory, LogLevel.Trace, "test"))
         {
             var provider = new DocumentCachingProvider(client, logger, temporaryDirectory);
@@ -256,7 +256,7 @@ public sealed class DocumentCachingProviderTests : IDisposable
             activity.AddException(exception);
             Assert.DoesNotContain("synthetic-", string.Join(" ", activity.Events.SelectMany(entry => entry.Tags).Select(tag => tag.Value)), StringComparison.Ordinal);
         }
-        var log = await File.ReadAllTextAsync(Path.Combine(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
+        var log = await File.ReadAllTextAsync(Path.Join(logDirectory, ".kiota.log"), TestContext.Current.CancellationToken);
         Assert.Contains("https://cache-test.invalid:8443/openapi.yaml", log, StringComparison.Ordinal);
         Assert.DoesNotContain("synthetic-", log, StringComparison.Ordinal);
         Assert.Empty(Directory.GetFiles(Path.Combine(temporaryDirectory, "kiota", "cache"), "*", SearchOption.AllDirectories));
