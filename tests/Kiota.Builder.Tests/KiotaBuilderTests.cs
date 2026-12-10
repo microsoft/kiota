@@ -878,7 +878,7 @@ components:
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GeneratesGoUnionCollectionWithConsistentSerializationTypesAsync(bool usesBackingStore)
+    public async Task GeneratesGoUnionPropertiesWithConsistentTypesAsync(bool usesBackingStore)
     {
         var output = Directory.CreateTempSubdirectory();
         try
@@ -916,6 +916,16 @@ components:
                               mapping:
                                 cat: '#/components/schemas/cat'
                                 dog: '#/components/schemas/dog'
+                        size:
+                          default: "foo"
+                          oneOf:
+                            - type: string
+                            - type: array
+                              items:
+                                type: string
+                        label:
+                          type: string
+                          default: "bar"
                     cat:
                       type: object
                       properties:
@@ -942,6 +952,9 @@ components:
             Assert.Contains("res := make([]Envelope_Envelope_includedable, len(val))", model);
             Assert.Contains("res[i] = v.(Envelope_Envelope_includedable)", model);
             Assert.DoesNotContain("Parsable(&temp)", model);
+            Assert.Contains("SetSize(value Envelope_Envelope_sizeable)", model);
+            Assert.DoesNotContain("m.SetSize(&sizeValue)", model);
+            Assert.Contains("m.SetLabel(&labelValue)", model);
         }
         finally
         {
