@@ -5,6 +5,7 @@ using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.SearchProviders.APIsGuru;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
@@ -13,6 +14,11 @@ namespace kiota.Handlers;
 
 internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
 {
+    public required Option<bool> YesOption
+    {
+        get; init;
+    }
+    internal SpecDownloadConfirmation DownloadConfirmation { get; init; } = new();
     private readonly KeyValuePair<string, object?>[] _commonTags =
     [
         new(TelemetryLabels.TagCommandName, "show"),
@@ -112,6 +118,13 @@ internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
             }
             if (!string.IsNullOrEmpty(searchResultDescription))
             {
+                if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest) && !string.IsNullOrEmpty(searchTerm))
+                {
+                    var descriptionUrl = APIsGuruSearchProvider.ChangeSourceUrlToGitHub(new Uri(searchResultDescription));
+                    if (!await DownloadConfirmation.ConfirmAsync(descriptionUrl, parseResult.GetValue(YesOption), cancellationToken).ConfigureAwait(false))
+                        return 1;
+                    searchResultDescription = descriptionUrl.AbsoluteUri;
+                }
                 openapi = searchResultDescription;
             }
             if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest))

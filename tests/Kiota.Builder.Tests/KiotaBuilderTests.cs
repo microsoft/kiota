@@ -1,8 +1,10 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -34,6 +36,39 @@ public sealed partial class KiotaBuilderTests : IDisposable
             File.Delete(file);
         _httpClient.Dispose();
         GC.SuppressFinalize(this);
+    }
+    [Fact]
+    public void RegistersModelLifecycleBeforePublishingClass()
+    {
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var models = CodeNamespace.InitRootNamespace().AddNamespace("ApiSdk.models");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var lifecycleField = typeof(KiotaBuilder).GetField("classLifecycles", flags);
+        Assert.NotNull(lifecycleField);
+        var lifecycles = Assert.IsType<ConcurrentDictionary<string, ModelClassBuildLifecycle>>(lifecycleField.GetValue(builder));
+        var lifecycleVisibleWhenPublished = false;
+        var comparer = new Mock<IEqualityComparer<string>>();
+        comparer.Setup(x => x.Equals(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string left, string right) => StringComparer.OrdinalIgnoreCase.Equals(left, right));
+        // Observe the namespace insertion boundary without relying on thread scheduling.
+        comparer.Setup(x => x.GetHashCode(It.IsAny<string>()))
+            .Returns((string name) =>
+            {
+                if (name.Equals("Parent", StringComparison.OrdinalIgnoreCase))
+                    lifecycleVisibleWhenPublished = lifecycles.ContainsKey($"{models.Name}.Parent");
+                return StringComparer.OrdinalIgnoreCase.GetHashCode(name);
+            });
+        var childrenProperty = typeof(CodeBlock<BlockDeclaration, BlockEnd>).GetProperty("InnerChildElements", flags);
+        Assert.NotNull(childrenProperty);
+        childrenProperty.SetValue(models, new ConcurrentDictionary<string, CodeElement>(comparer.Object));
+        var addModelClass = typeof(KiotaBuilder).GetMethod("AddModelClass", flags);
+        Assert.NotNull(addModelClass);
+
+        var model = Assert.IsType<CodeClass>(addModelClass.Invoke(builder,
+            [OpenApiUrlTreeNode.Create(), new OpenApiSchema { Type = JsonSchemaType.Object }, "Parent", models, null, null]));
+
+        Assert.True(lifecycleVisibleWhenPublished);
+        Assert.Same(model, models.FindChildByName<CodeClass>("Parent", false));
     }
     [Fact]
     public async Task CreateOpenApiDocumentWithResultAsync_ReturnsDiagnostics()
