@@ -9,8 +9,7 @@ internal abstract class KiotaSearchBasedCommandHandler : BaseKiotaCommandHandler
         if (string.IsNullOrEmpty(openapi) && string.IsNullOrEmpty(manifest) && !string.IsNullOrEmpty(searchTerm))
         {
             logger.LogInformation("Searching for {searchTerm} in the OpenAPI description repository", searchTerm);
-            var searcher = await GetKiotaSearcherAsync(loggerFactory, cancellationToken).ConfigureAwait(false);
-            var results = await searcher.SearchAsync(searchTerm, version, cancellationToken).ConfigureAwait(false);
+            var results = await SearchAsync(searchTerm, version, loggerFactory, cancellationToken).ConfigureAwait(false);
             if (results.TryGetValue(searchTerm, out var result))
                 return (result.DescriptionUrl?.ToString() ?? string.Empty, null);
             else if (results.Count == 1)

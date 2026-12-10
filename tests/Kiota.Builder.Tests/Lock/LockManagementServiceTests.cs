@@ -1,5 +1,7 @@
 ﻿using System;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Kiota.Builder.Lock;
 using Xunit;
@@ -8,6 +10,38 @@ namespace Kiota.Builder.Tests.Lock;
 
 public class LockManagementServiceTests
 {
+    [Fact]
+    public async Task IgnoresTypeMetadataWhenLoadingLockAsync()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("""
+        {
+          "$type": "Unexpected.Lock, Unavailable.Assembly",
+          "clientClassName": "SafeClient",
+          "language": "CSharp",
+          "includePatterns": ["/users"],
+          "unknown": { "$type": "Unexpected.Nested, Unavailable.Assembly" }
+        }
+        """));
+
+        var result = await new LockManagementService().GetLockFromStreamAsync(stream, TestContext.Current.CancellationToken);
+
+        Assert.IsType<KiotaLock>(result);
+        Assert.Equal("SafeClient", result.ClientClassName);
+        Assert.Equal("CSharp", result.Language.ToString());
+        Assert.Equal("/users", Assert.Single(result.IncludePatterns));
+    }
+
+    [Theory]
+    [InlineData("""{"clientClassName":{"$type":"Unexpected.Type, Unavailable.Assembly"}}""")]
+    [InlineData("""{"includePatterns":{"$type":"Unexpected.Type, Unavailable.Assembly","$values":["/users"]}}""")]
+    [InlineData("[]")]
+    public async Task RejectsIncompatibleLockShapesAsync(string payload)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(payload));
+
+        await Assert.ThrowsAsync<JsonException>(() => new LockManagementService().GetLockFromStreamAsync(stream, TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task DefensiveProgrammingAsync()
     {

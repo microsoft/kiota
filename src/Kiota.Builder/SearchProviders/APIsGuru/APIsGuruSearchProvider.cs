@@ -57,10 +57,18 @@ public class APIsGuruSearchProvider : ISearchProvider
                                             StringComparer.OrdinalIgnoreCase);
         return results;
     }
-    internal static Uri ChangeSourceUrlToGitHub(Uri original) =>
-        original.Host.StartsWith("api.apis.guru", StringComparison.OrdinalIgnoreCase) ?
+    /// <summary>
+    /// Resolves legacy APIs.guru description URLs to the GitHub location used for downloads.
+    /// </summary>
+    /// <param name="original">The description URL to resolve.</param>
+    /// <returns>The download URL, or the original URL when no rewrite applies.</returns>
+    public static Uri ChangeSourceUrlToGitHub(Uri original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return original.Host.StartsWith("api.apis.guru", StringComparison.OrdinalIgnoreCase) ?
             new(original.ToString().Replace("https://api.apis.guru", "https://raw.githubusercontent.com/APIs-guru/openapi-directory/gh-pages", StringComparison.OrdinalIgnoreCase), UriKind.Absolute) :
             original;
+    }
     private static string GetVersionKey(bool singleCandidate, string? version, KeyValuePair<string, ApiEntry> x) => singleCandidate && !string.IsNullOrEmpty(version) ? version : x.Value.preferred;
 }
 
