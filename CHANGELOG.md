@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a race during parallel model generation where a derived model could find its parent before the parent's build lifecycle was registered.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
 - Plugin generation assigns deterministic suffixes when derived operation IDs collide after normalization, keeping manifest functions, runtime references, and adaptive-card filenames distinct. Conflicting supplied IDs produce an error that identifies both operations.
+- Map an inline schema combined with a `{ "type": "null" }` branch in a `oneOf` or `anyOf`, such as `"oneOf": [{ "type": "string", "format": "date" }, { "type": "null" }]` or FastAPI's `Optional[str]`, to the nullable inline type instead of a union wrapper with an empty member class for the null branch. A nullable array used as the items of another array keeps its union wrapper, so both array dimensions are preserved. [#7802](https://github.com/microsoft/kiota/issues/7802)
+- C#: a string request body is only rejected when it is null, so an empty string can be sent.
 
 ## [1.39.0] - 2026-11-17
 
