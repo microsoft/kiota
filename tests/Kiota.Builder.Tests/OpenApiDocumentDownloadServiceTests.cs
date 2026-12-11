@@ -826,8 +826,8 @@ components:
                 _ => Path.Join(relativeDirectory, "safe", "*"),
             };
             var reference = absoluteReference ?
-                new Uri($"{new Uri(allowedDirectory).AbsoluteUri}/{referencePath}") :
-                new Uri($"{relativeDirectory}/safe/{referencePath}", UriKind.Relative);
+                new Uri($"{new Uri(allowedDirectory).AbsoluteUri}/{referencePath}?sig=synthetic-query#synthetic-fragment") :
+                new Uri($"{relativeDirectory}/safe/{referencePath}?sig=synthetic-query#synthetic-fragment", UriKind.Relative);
             using var httpClient = new HttpClient(new ResponseHandler());
             var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [allowedOrigin]);
 
@@ -838,7 +838,9 @@ components:
                     reference,
                     TestContext.Current.CancellationToken);
             });
-            Assert.Contains("not allowed", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(Path.Join(tempDirectory, "outside.yaml"), exception.Message, StringComparison.Ordinal);
+            Assert.Contains("--allowed-external-origins", exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("synthetic-", exception.Message, StringComparison.Ordinal);
         }
         finally
         {

@@ -56,7 +56,7 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         // Resolve file URIs the same way as DefaultStreamLoader, then authorize and open that one filesystem path.
         var localPath = targetUri.IsFile ? NormalizePathCandidate(new UriBuilder(targetUri) { Fragment = string.Empty }.Uri.LocalPath) : null;
         if (!(localPath is null ? IsAllowedUri(targetUri) : IsAllowedLocalPath(localPath)))
-            throw new ExternalReferenceLoadException($"The external reference {FormatReference(targetUri)} is not allowed. Add it to --allowed-external-origins to load it.");
+            throw new ExternalReferenceLoadException($"The external reference {localPath ?? FormatReference(targetUri)} is not allowed. Add it to --allowed-external-origins to load it.");
         if (localPath is not null)
             return Task.FromResult<Stream>(File.OpenRead(localPath));
         if (IsHttpUri(targetUri) && (uri.IsAbsoluteUri || baseUrl is null || !OpenApiConstants.BaseRegistryUri.Equals(baseUrl.AbsoluteUri, StringComparison.Ordinal)))
