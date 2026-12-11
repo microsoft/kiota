@@ -872,8 +872,10 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.Contains("set_content_from_parsable", result);
         Assert.DoesNotContain("set_content_from_scalar", result);
     }
-    [Fact]
-    public void WritesModelFactoryBody()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3000)]
+    public void WritesModelFactoryBody(int mappingCount)
     {
         setup();
         var parentModel = root.AddClass(new CodeClass
@@ -907,6 +909,12 @@ public sealed class CodeMethodWriterTests : IDisposable
             Name = "childModel",
             TypeDefinition = childModel,
         });
+        for (var index = 1; index < mappingCount; index++)
+            parentModel.DiscriminatorInformation.AddDiscriminatorMapping($"ns.childmodel{index:D4}", new CodeType
+            {
+                Name = "childModel",
+                TypeDefinition = childModel,
+            });
         parentModel.DiscriminatorInformation.DiscriminatorPropertyName = "@odata.type";
         factoryMethod.AddParameter(new CodeParameter
         {
@@ -928,7 +936,10 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.Contains("mapping_value_node = parse_node.get_child_node(\"@odata.type\")", result);
         Assert.Contains("unless mapping_value_node.nil?", result);
         Assert.Contains("mapping_value = mapping_value_node.get_string_value", result);
-        Assert.Contains("case mapping_value", result);
+        var cases = result.Split("case mapping_value", StringSplitOptions.None).Skip(1).ToArray();
+        var conditionsPerCase = cases.Select(static block => block.Split('\n').Count(static line => line.TrimStart().StartsWith("when ", StringComparison.Ordinal))).ToArray();
+        Assert.Equal(mappingCount, conditionsPerCase.Sum());
+        Assert.All(conditionsPerCase, static count => Assert.InRange(count, 1, 1000));
         Assert.Contains("when \"ns.childmodel\"", result);
         Assert.Contains("return ChildModel.new", result);
         Assert.Contains(result.Split('\n'), static x => x.Trim() == "ParentModel.new");
