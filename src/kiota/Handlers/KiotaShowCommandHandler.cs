@@ -156,7 +156,7 @@ internal class KiotaShowCommandHandler : KiotaSearchBasedCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error showing the description: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached

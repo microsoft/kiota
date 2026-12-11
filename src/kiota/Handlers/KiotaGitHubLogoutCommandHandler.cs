@@ -2,7 +2,9 @@
 using System.Diagnostics;
 using kiota.Extension;
 using kiota.Telemetry;
+using Kiota.Builder.Caching;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
+using Kiota.Builder.WorkspaceManagement;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -44,8 +46,9 @@ internal class KiotaGitHubLogoutCommandHandler : BaseKiotaCommandHandler
             try
             {
                 var deviceCodeAuthProvider = GetGitHubDeviceStorageService(logger);
-                var deleted = await DeleteTokensAsync(deviceCodeAuthProvider.TokenStorageService.Value,
-                    GetGitHubPatStorageService(logger), cancellationToken).ConfigureAwait(false);
+                var deleted = await LogoutAsync(deviceCodeAuthProvider.TokenStorageService.Value,
+                    GetGitHubPatStorageService(logger), DocumentCachingProvider.DeleteCache,
+                    WorkspaceManagementService.DeleteBackups, cancellationToken).ConfigureAwait(false);
                 if (deleted)
                     DisplaySuccess("Logged out successfully.");
                 else
@@ -56,7 +59,7 @@ internal class KiotaGitHubLogoutCommandHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error logging out from GitHub: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached
@@ -70,6 +73,15 @@ internal class KiotaGitHubLogoutCommandHandler : BaseKiotaCommandHandler
                 if (stopwatch is not null) meterRuntime?.Record(stopwatch.Elapsed.TotalSeconds, tl);
             }
         }
+    }
+
+    internal static async Task<bool> LogoutAsync(ITokenStorageService deviceStorage, ITokenStorageService patStorage,
+        Func<CancellationToken, bool> deleteCache, Func<CancellationToken, bool> deleteBackups, CancellationToken cancellationToken)
+    {
+        var cacheDeletion = Task.Run(() => deleteCache(cancellationToken), cancellationToken);
+        var backupDeletion = Task.Run(() => deleteBackups(cancellationToken), cancellationToken);
+        var results = await Task.WhenAll(DeleteTokensAsync(deviceStorage, patStorage, cancellationToken), cacheDeletion, backupDeletion).ConfigureAwait(false);
+        return results.Any(static deleted => deleted);
     }
 
     internal static async Task<bool> DeleteTokensAsync(ITokenStorageService deviceStorage, ITokenStorageService patStorage, CancellationToken cancellationToken)

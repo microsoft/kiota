@@ -4,9 +4,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Kiota.Builder.Configuration;
+using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Kiota.Builder.WorkspaceManagement;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -130,6 +134,162 @@ public sealed class WorkspaceConfigurationStorageServiceTests : IDisposable
         Assert.False(File.Exists(targetConfigFile));
         await service.RestoreConfigAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(File.Exists(targetConfigFile));
+    }
+    [Fact]
+    public async Task BackupCleanupDeletesOnlyTemporarySnapshotsAsync()
+    {
+        var backupDirectory = Path.Join(tempPath, "kiota", "backup");
+        var backups = new[]
+        {
+            Path.Join(backupDirectory, "workspace-hash", "workspace.json"),
+            Path.Join(backupDirectory, "workspace-hash", "apimanifest.json"),
+            Path.Join(backupDirectory, "output-hash", "kiota-lock.json"),
+        };
+        var preserved = new[]
+        {
+            Path.Join(workspace, ".kiota", "workspace.json"),
+            Path.Join(workspace, ".kiota", "apimanifest.json"),
+            Path.Join(workspace, ".kiota", "documents", "client", "openapi.yml"),
+            Path.Join(workspace, "output", "kiota-lock.json"),
+            Path.Join(workspace, "output", "client.cs"),
+            Path.Join(tempPath, "download", "openapi.yml"),
+            Path.Join(tempPath, "kiota", "cache", "response.json"),
+            Path.Join(tempPath, "kiota", "other", "keep.txt"),
+        };
+        foreach (var file in backups.Concat(preserved))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, "synthetic content", TestContext.Current.CancellationToken);
+        }
+
+        Assert.True(WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+
+        Assert.False(Directory.Exists(backupDirectory));
+        foreach (var file in preserved)
+            Assert.Equal("synthetic content", await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+        Assert.False(WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+    }
+    [Fact]
+    public void BackupCleanupDoesNotCreateMissingDirectory()
+    {
+        Assert.False(WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(tempPath));
+    }
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task BackupCleanupRejectsDirectoryLinksAsync(int level)
+    {
+        var link = level switch
+        {
+            0 => Path.Join(tempPath, "kiota"),
+            1 => Path.Join(tempPath, "kiota", "backup"),
+            _ => Path.Join(tempPath, "kiota", "backup", "snapshot"),
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Directory.CreateDirectory(outside);
+        var sentinel = Path.Join(outside, "keep.txt");
+        await File.WriteAllTextAsync(sentinel, "outside sentinel", TestContext.Current.CancellationToken);
+        CreateDirectoryLink(link, outside, useJunction: OperatingSystem.IsWindows());
+
+        Assert.Throws<IOException>(() => WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+        Assert.Equal("outside sentinel", await File.ReadAllTextAsync(sentinel, TestContext.Current.CancellationToken));
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BackupCleanupRejectsFileLinksAsync(bool dangling)
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Skip("Unix file symlinks; Windows junctions cover every backup directory level.");
+        var backupDirectory = Path.Join(tempPath, "kiota", "backup");
+        Directory.CreateDirectory(backupDirectory);
+        var sentinel = Path.Join(tempPath, "outside.json");
+        if (!dangling)
+            await File.WriteAllTextAsync(sentinel, "outside sentinel", TestContext.Current.CancellationToken);
+        var link = Path.Join(backupDirectory, "workspace.json");
+        File.CreateSymbolicLink(link, sentinel);
+        try
+        {
+            Assert.Throws<IOException>(() => WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+            if (dangling)
+                Assert.False(File.Exists(sentinel));
+            else
+                Assert.Equal("outside sentinel", await File.ReadAllTextAsync(sentinel, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            File.Delete(link);
+        }
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BackupCleanupRejectsUnsafeDirectoryPermissionsAsync(bool parent)
+    {
+        var directory = Path.Join(tempPath, "kiota", "backup", "snapshot");
+        Directory.CreateDirectory(directory);
+        var backup = Path.Join(directory, "workspace.json");
+        await File.WriteAllTextAsync(backup, "synthetic content", TestContext.Current.CancellationToken);
+        var unsafePath = parent ? Path.Join(tempPath, "kiota") : directory;
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(unsafePath);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.WriteData, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+        else
+            File.SetUnixFileMode(unsafePath, TokenCacheSecurity.DirectoryMode | UnixFileMode.OtherWrite);
+
+        Assert.Throws<IOException>(() => WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+        Assert.Equal("synthetic content", await File.ReadAllTextAsync(backup, TestContext.Current.CancellationToken));
+    }
+    [Fact]
+    public async Task BackupCleanupRejectsNonDirectoryAsync()
+    {
+        var directory = Path.Join(tempPath, "kiota");
+        Directory.CreateDirectory(directory);
+        var backupPath = Path.Join(directory, "backup");
+        await File.WriteAllTextAsync(backupPath, "not a directory", TestContext.Current.CancellationToken);
+
+        Assert.Throws<IOException>(() => WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+        Assert.Equal("not a directory", await File.ReadAllTextAsync(backupPath, TestContext.Current.CancellationToken));
+    }
+    [Fact]
+    public async Task BackupCleanupReportsDeletionFailureAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Skip("Windows read-only files reject deletion even when their parent is writable.");
+        var directory = Path.Join(tempPath, "kiota", "backup");
+        Directory.CreateDirectory(directory);
+        var backup = Path.Join(directory, "workspace.json");
+        await File.WriteAllTextAsync(backup, "synthetic content", TestContext.Current.CancellationToken);
+        File.SetAttributes(backup, FileAttributes.ReadOnly);
+        try
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => WorkspaceManagementService.DeleteBackups(tempPath, TestContext.Current.CancellationToken));
+            Assert.Equal("synthetic content", await File.ReadAllTextAsync(backup, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            File.SetAttributes(backup, FileAttributes.Normal);
+        }
+    }
+    [Fact]
+    public async Task BackupCleanupHonorsCancellationAsync()
+    {
+        var directory = Path.Join(tempPath, "kiota", "backup");
+        Directory.CreateDirectory(directory);
+        var backup = Path.Join(directory, "workspace.json");
+        await File.WriteAllTextAsync(backup, "synthetic content", TestContext.Current.CancellationToken);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => WorkspaceManagementService.DeleteBackups(tempPath, cancellation.Token));
+        Assert.Equal("synthetic content", await File.ReadAllTextAsync(backup, TestContext.Current.CancellationToken));
     }
     [InlineData("../outside")]
     [InlineData("client/../outside")]
