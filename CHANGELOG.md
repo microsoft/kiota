@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - TypeScript: clients generated with `--serializer none` or `--deserializer none` no longer emit empty serializer or deserializer registration guards that fail strict compilation with TS2774. Fixes [#8303](https://github.com/microsoft/kiota/issues/8303).
+- GitHub logout now clears temporary HTTP response caches and automatic configuration/lock rollback backups as well as local credentials, preserving workspace configuration, descriptions and user-owned output files.
+- HTTP response caching now rejects unsafe path components and filesystem links, validates existing cache and temporary-root ancestry ownership/rename protections, and writes new entries atomically with private permissions.
+- HTTP download diagnostics, including external-reference failures, cancellations and timeouts, omit URL user information, query strings and fragments. External-reference errors retain safe origin guidance and HTTP status details; other OpenAPI parsing failures report only the formatted specification location and exception type, without raw messages or inner exception chains. CLI traces no longer dump full configuration or raw exception payloads.
 - `kiota show --search-key` and `kiota download` display the resolved OpenAPI description URL and require confirmation before fetching it. Use `--yes` in CI/scripts; redirected or unavailable stdin, EOF, and cancellation otherwise stop the download. Registry metadata requests still precede confirmation.
 - Fixed a race during parallel model generation where a derived model could find its parent before the parent's build lifecycle was registered.
 - Local external references are checked against `--allowed-external-origins` using the resolved filesystem path that is opened.
