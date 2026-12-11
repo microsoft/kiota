@@ -262,7 +262,7 @@ components:
 """);
         var documentDownloadService = new OpenApiDocumentDownloadService(_httpClient, fakeLogger);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() =>
             documentDownloadService.GetDocumentFromStreamAsync(inputDocumentStream, generationConfig, cancellationToken: TestContext.Current.CancellationToken));
     }
 
@@ -275,16 +275,26 @@ components:
         var service = new OpenApiDocumentDownloadService(_httpClient, logger);
         using var input = CreateExternalReferenceDocument(ExternalReferenceWithSecrets.Replace("#synthetic-fragment", "#/components/schemas/Pet", StringComparison.Ordinal));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.GetDocumentFromStreamAsync(input, new GenerationConfiguration
             {
                 OpenAPIFilePath = "https://example.com/openapi.yaml",
             }, generating: generating, cancellationToken: TestContext.Current.CancellationToken));
 
-        Assert.Contains("Could not parse specification https://example.com/openapi.yaml (", exception.Message, StringComparison.Ordinal);
+        if (generating)
+        {
+            // Generation validation fails before the loader, so its exception remains untrusted.
+            Assert.Contains("Could not parse specification https://example.com/openapi.yaml (", exception.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.IsType<ExternalReferenceLoadException>(exception);
+            Assert.Contains("https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("--allowed-external-origins", exception.Message, StringComparison.Ordinal);
+        }
         Assert.Null(exception.InnerException);
         Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
-        Assert.NotEmpty(logger.Diagnostics);
+        Assert.Contains(logger.Diagnostics, diagnostic => diagnostic.Contains(exception.Message, StringComparison.Ordinal));
         Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
     }
 
@@ -304,32 +314,31 @@ components:
 
         using var client = new HttpClient(handler, false);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(client, [allowedOrigin]);
-        var httpException = await Assert.ThrowsAsync<HttpRequestException>(() => loader.LoadAsync(
+        var httpException = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"), new Uri(ExternalReferenceWithSecrets), TestContext.Current.CancellationToken));
-        Assert.Equal(HttpRequestError.ConnectionError, httpException.HttpRequestError);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, httpException.StatusCode);
         Assert.Contains("https://contoso.com/schemas/pet.yaml", httpException.Message, StringComparison.Ordinal);
         Assert.Contains("HTTP 503", httpException.Message, StringComparison.Ordinal);
         Assert.Null(httpException.InnerException);
         Assert.DoesNotContain("synthetic-", httpException.ToString(), StringComparison.Ordinal);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() =>
             service.GetDocumentFromStreamAsync(input, new GenerationConfiguration
             {
                 OpenAPIFilePath = "https://example.com/openapi.yaml",
                 AllowedExternalOrigins = [allowedOrigin],
             }, cancellationToken: TestContext.Current.CancellationToken));
 
-        Assert.Contains("Could not parse specification https://example.com/openapi.yaml (HttpRequestException)", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(httpException.Message, exception.Message);
         Assert.Null(exception.InnerException);
         Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
-        Assert.NotEmpty(logger.Diagnostics);
+        Assert.Contains(logger.Diagnostics, diagnostic => diagnostic.Contains(exception.Message, StringComparison.Ordinal));
         Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("https://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", false, "not allowed")]
     [InlineData("http://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", false, "not supported")]
+    [InlineData("ftp://synthetic-user:synthetic-password@fabrikam.com/pet.yaml?sig=synthetic-query", false, "not supported")]
     [InlineData("https://synthetic-redirect-user:synthetic-redirect-password@fabrikam.com/pet.yaml?sig=synthetic-redirect-query#synthetic-redirect-fragment", true, "served from")]
     public async Task ExternalReferenceRedirectFailuresRedactBothLocations(string destination, bool respondingUri, string expectedReason)
     {
@@ -347,11 +356,11 @@ components:
         using var client = new HttpClient(handler);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(client, ["https://synthetic-user:synthetic-password@contoso.com/schemas/*"]);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"), new Uri(ExternalReferenceWithSecrets), TestContext.Current.CancellationToken));
 
         Assert.Contains("https://contoso.com/schemas/pet.yaml", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("fabrikam.com/pet.yaml", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(destination.StartsWith("ftp:", StringComparison.Ordinal) ? "[REDACTED URL]" : "fabrikam.com/pet.yaml", exception.Message, StringComparison.Ordinal);
         Assert.Contains(expectedReason, exception.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("synthetic-", exception.ToString(), StringComparison.Ordinal);
     }
@@ -441,7 +450,7 @@ components:
         using var handler = new ResponseHandler(new() { ["https://contoso.com/schemas/pet.yaml"] = "https://fabrikam.com/pet.yaml" });
         var documentDownloadService = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>()) { ExternalReferencesHandler = handler };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() =>
             documentDownloadService.GetDocumentFromStreamAsync(inputDocumentStream, generationConfig, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(["https://contoso.com/schemas/pet.yaml"], handler.RequestedUris);
     }
@@ -459,7 +468,7 @@ components:
         using var httpClient = new HttpClient(handler);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["https://contoso.com/schemas/*", "https://contoso.com:443/schemas/*", "http://contoso.com/schemas/*", "file:///schemas/*"]);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
             new Uri("https://contoso.com/schemas/pet.yaml"),
             TestContext.Current.CancellationToken));
@@ -566,7 +575,7 @@ components:
         using var httpClient = new HttpClient(handler);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["*"]);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
             new Uri(ExternalReferenceWithSecrets),
             TestContext.Current.CancellationToken));
@@ -614,7 +623,7 @@ components:
         using var httpClient = new HttpClient(new ResponseHandler());
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [allowedOrigin]);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
             new Uri(externalReference),
             TestContext.Current.CancellationToken));
@@ -635,7 +644,7 @@ components:
         using var httpClient = new HttpClient(handler);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [allowedOrigin]);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
             new Uri(externalReference),
             TestContext.Current.CancellationToken));
@@ -822,7 +831,7 @@ components:
             using var httpClient = new HttpClient(new ResponseHandler());
             var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [allowedOrigin]);
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(async () =>
             {
                 await using var stream = await loader.LoadAsync(
                     new Uri(new Uri(Path.Join(Directory.GetCurrentDirectory(), "openapi.yaml")).AbsoluteUri),
@@ -881,7 +890,7 @@ components:
             using var httpClient = new HttpClient(new ResponseHandler());
             var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [Path.Join(relativeDirectory, "*")]);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await Assert.ThrowsAsync<ExternalReferenceLoadException>(async () =>
             {
                 await using var stream = await loader.LoadAsync(
                     new Uri(Path.Join(tempDirectory, "openapi.yaml")),
@@ -903,7 +912,7 @@ components:
         using var httpClient = new HttpClient(handler);
         var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, ["schemas/*"]);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => loader.LoadAsync(
+        await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
             new Uri("https://example.com/openapi.yaml"),
             new Uri("schemas/pet.yaml", UriKind.Relative),
             TestContext.Current.CancellationToken));
@@ -955,7 +964,7 @@ components:
             var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
             if (traversal)
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetDocumentFromStreamAsync(
+                await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => service.GetDocumentFromStreamAsync(
                     input, config, cancellationToken: TestContext.Current.CancellationToken));
             }
             else

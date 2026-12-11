@@ -178,6 +178,15 @@ internal partial class OpenApiDocumentDownloadService
         {
             readResult = await OpenApiDocument.LoadAsync(input, settings: settings, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+        catch (ExternalReferenceLoadException ex)
+        {
+            if (Logger.IsEnabled(LogLevel.Critical))
+            {
+                var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
+                LogOpenApiParsingCriticalError(ex, location);
+            }
+            throw;
+        }
         catch (Exception ex)
         {
             // Validation can expose unresolved reference URLs before the external loader runs.
