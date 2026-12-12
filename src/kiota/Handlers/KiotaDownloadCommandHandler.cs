@@ -1,6 +1,5 @@
 ﻿using System.CommandLine;
 using System.Diagnostics;
-using System.Text.Json;
 using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
@@ -90,7 +89,7 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
         using (loggerFactory)
         {
             await CheckForNewVersionAsync(logger, cancellationToken).ConfigureAwait(false);
-            logger.LogTrace("configuration: {configuration}", JsonSerializer.Serialize(Configuration, KiotaConfigurationJsonContext.Default.KiotaConfiguration));
+            LogConfiguration(logger, Configuration.Generation);
 
             try
             {
@@ -102,7 +101,7 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error downloading a description: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached
@@ -134,7 +133,8 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             }
             if (!await DownloadConfirmation.ConfirmAsync(descriptionUrl, assumeYes, cancellationToken).ConfigureAwait(false))
                 return 1;
-            var (path, statusCode) = await SaveResultAsync(descriptionUrl, logger, cancellationToken);
+            var (path, statusCode) = await SaveResultAsync(new(searchTerm, selectedResult),
+                Configuration.Download, httpClient, logger, cancellationToken).ConfigureAwait(false);
             if (statusCode == 0)
             {
                 DisplaySuccess($"File successfully downloaded to {path}");
@@ -149,23 +149,28 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
             return 1;
         }
     }
-    private async Task<(string, int)> SaveResultAsync(Uri descriptionUrl, ILogger logger, CancellationToken cancellationToken)
+    internal static async Task<(string, int)> SaveResultAsync(KeyValuePair<string, SearchResult> result, DownloadConfiguration configuration, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
     {
         string path;
+        if (result.Value.DescriptionUrl is null)
+        {
+            logger.LogCritical("The description could not be found");
+            return (string.Empty, 1);
+        }
+        var descriptionUrl = result.Value.DescriptionUrl;
         try
         {
-            Console.WriteLine($"output path: {Configuration.Download.OutputPath}");
+            Console.WriteLine($"output path: {configuration.OutputPath}");
             var defaultOutputPath = new DownloadConfiguration().OutputPath.Replace('/', Path.DirectorySeparatorChar);
             var defaultExtension = Path.GetExtension(defaultOutputPath)[1..];
             var fileExtension = Path.GetExtension(descriptionUrl.ToString())[1..];
-            if (Configuration.Download.OutputPath.Equals(defaultOutputPath, StringComparison.OrdinalIgnoreCase) &&
+            if (configuration.OutputPath.Equals(defaultOutputPath, StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrEmpty(fileExtension) &&
                 !fileExtension.Equals(defaultExtension, StringComparison.OrdinalIgnoreCase))
-                Configuration.Download.OutputPath = Configuration.Download.OutputPath[..^defaultExtension.Length] + fileExtension;
-            if (Path.IsPathFullyQualified(Configuration.Download.OutputPath))
-                path = Configuration.Download.OutputPath;
-            else
-                path = Path.GetFullPath(Configuration.Download.OutputPath);
+                configuration.OutputPath = configuration.OutputPath[..^defaultExtension.Length] + fileExtension;
+            path = Path.IsPathFullyQualified(configuration.OutputPath)
+                ? configuration.OutputPath
+                : Path.GetFullPath(configuration.OutputPath);
             if (string.IsNullOrEmpty(Path.GetFileName(path)))
             {
                 logger.LogCritical("The output path does not contain a file name: {path}", path);
@@ -174,12 +179,12 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
         }
         catch (Exception)
         {
-            logger.LogCritical("Invalid output path: {path}", Configuration.Download.OutputPath);
+            logger.LogCritical("Invalid output path: {path}", configuration.OutputPath);
             return (string.Empty, 1);
         }
         if (File.Exists(path))
         {
-            if (Configuration.Download.CleanOutput)
+            if (configuration.CleanOutput)
                 File.Delete(path);
             else
             {
@@ -194,7 +199,8 @@ internal class KiotaDownloadCommandHandler : BaseKiotaCommandHandler
         {
             ClearCache = true,
         };
-        await using var document = await cacheProvider.GetDocumentAsync(descriptionUrl, "download", Path.GetFileName(path), cancellationToken: cancellationToken);
+        await using var document = await cacheProvider.GetDocumentAsync(descriptionUrl, "download",
+            DocumentCachingProvider.GetCacheFileName(descriptionUrl), cancellationToken: cancellationToken).ConfigureAwait(false);
         await using var fileStream = File.Create(path);
         await document.CopyToAsync(fileStream, cancellationToken);
         await fileStream.FlushAsync(cancellationToken);

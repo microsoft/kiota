@@ -55,7 +55,7 @@ internal class KiotaGitHubPatLoginCommandHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error signing in to GitHub: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached

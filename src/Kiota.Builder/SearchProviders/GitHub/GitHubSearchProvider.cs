@@ -111,7 +111,7 @@ public partial class GitHubSearchProvider : ISearchProvider
         try
         {
 #pragma warning disable CA2007
-            await using var document = await documentCachingProvider.GetDocumentAsync(_blockListUrl, "search", _blockListUrl.GetFileName(), "text/yaml", cancellationToken).ConfigureAwait(false);
+            await using var document = await documentCachingProvider.GetDocumentAsync(_blockListUrl, "search", DocumentCachingProvider.GetCacheFileName(_blockListUrl), "text/yaml", cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA2007
             var deserialized = deserializeDocumentFromYaml(document, indexRootContext.BlockList);
             return new Tuple<HashSet<string>, HashSet<string>>(
@@ -154,7 +154,7 @@ public partial class GitHubSearchProvider : ISearchProvider
                 return [];
             var targetUrl = new Uri(downloadUrl);
 #pragma warning disable CA2007
-            await using var document = await documentCachingProvider.GetDocumentAsync(targetUrl, "search", targetUrl.GetFileName(), accept, cancellationToken).ConfigureAwait(false);
+            await using var document = await documentCachingProvider.GetDocumentAsync(targetUrl, "search", DocumentCachingProvider.GetCacheFileName(targetUrl), accept, cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA2007
             var indexFile = accept.ToLowerInvariant() switch
             {
