@@ -13201,4 +13201,86 @@ components:
         var decisionsEnum = Assert.IsType<CodeEnum>(decisionsType.TypeDefinition);
         Assert.Equal(new[] { "approve", "deny" }, decisionsEnum.Options.Select(static x => x.SerializationName));
     }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task PreservesWrapperItemsAndReferencedEnumsWithFormatInSingleReferenceUnionsAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Wrapper items and formatted referenced enum reproduction
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /things:
+                get:
+                  operationId: listThings
+                  responses:
+                    '200':
+                      description: A thing
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/Thing'
+            components:
+              schemas:
+                Decision:
+                  type: string
+                  enum: [approve, deny]
+                StringArray:
+                  type: array
+                  items:
+                    type: string
+                Thing:
+                  type: object
+                  properties:
+                    decisions:
+                      type: [array, 'null']
+                      items:
+                        $ref: '#/components/schemas/Decision'
+                      {{unionKind}}:
+                        - $ref: '#/components/schemas/StringArray'
+                        - type: 'null'
+                    singleDecision:
+                      type: string
+                      format: email
+                      {{unionKind}}:
+                        - $ref: '#/components/schemas/Decision'
+                    nullableDecision:
+                      type: [string, 'null']
+                      format: email
+                      {{unionKind}}:
+                        - $ref: '#/components/schemas/Decision'
+                        - type: 'null'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+        var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
+
+        var decisionsProp = Assert.Single(thingClass.Properties, static x => x.Name == "decisions");
+        var decisionsType = Assert.IsType<CodeType>(decisionsProp.Type);
+        Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.Complex, decisionsType.CollectionKind);
+        var decisionsEnum = Assert.IsType<CodeEnum>(decisionsType.TypeDefinition);
+        Assert.Equal("Decision", decisionsEnum.Name);
+
+        var singleDecisionProp = Assert.Single(thingClass.Properties, static x => x.Name == "singleDecision");
+        var singleDecisionType = Assert.IsType<CodeType>(singleDecisionProp.Type);
+        var singleDecisionEnum = Assert.IsType<CodeEnum>(singleDecisionType.TypeDefinition);
+        Assert.Equal("Decision", singleDecisionEnum.Name);
+
+        var nullableDecisionProp = Assert.Single(thingClass.Properties, static x => x.Name == "nullableDecision");
+        var nullableDecisionType = Assert.IsType<CodeType>(nullableDecisionProp.Type);
+        var nullableDecisionEnum = Assert.IsType<CodeEnum>(nullableDecisionType.TypeDefinition);
+        Assert.Equal("Decision", nullableDecisionEnum.Name);
+    }
 }

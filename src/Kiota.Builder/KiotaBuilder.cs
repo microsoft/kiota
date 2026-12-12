@@ -2140,9 +2140,10 @@ public partial class KiotaBuilder
         if (string.IsNullOrEmpty(schema.GetDiscriminatorPropertyName())
             && !schema.HasAnyProperty()
             && !schema.IsEnum()
-            && string.IsNullOrEmpty(schema.Format)
+            && schema.Items is null
             && schema.AllOf is not { Count: > 0 }
-            && (GetSingleNonNullReference(schema.AnyOf, schema.OneOf) ?? GetSingleNonNullReference(schema.OneOf, schema.AnyOf)) is { } innerRef)
+            && (GetSingleNonNullReference(schema.AnyOf, schema.OneOf) ?? GetSingleNonNullReference(schema.OneOf, schema.AnyOf)) is { } innerRef
+            && (string.IsNullOrEmpty(schema.Format) || innerRef.IsEnum() || innerRef.IsComposedEnum()))
         {
             return CreateModelDeclarations(currentNode, innerRef, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody, isViaDiscriminator);
         }
