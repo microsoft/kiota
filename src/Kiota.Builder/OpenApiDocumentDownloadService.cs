@@ -9,6 +9,7 @@ using AsyncKeyedLock;
 using Kiota.Builder.Caching;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.Logging;
 using Kiota.Builder.SearchProviders.APIsGuru;
 using Kiota.Builder.Validation;
 using Kiota.Builder.WorkspaceManagement;
@@ -29,6 +30,26 @@ internal partial class OpenApiDocumentDownloadService
         ArgumentNullException.ThrowIfNull(logger);
         HttpClient = httpClient;
         Logger = logger;
+    }
+    /// <summary>
+    /// Handler used to download external references instead of a default one, it must not follow redirects automatically.
+    /// </summary>
+    internal HttpMessageHandler? ExternalReferencesHandler
+    {
+        get; init;
+    }
+    private HttpClient CreateExternalReferencesClient(GenerationConfiguration config)
+    {
+        if (ExternalReferencesHandler is not null)
+            return new HttpClient(ExternalReferencesHandler, false);
+        // redirects are followed by the loader so every hop can be validated against the allowed origins
+        // the handler is disposed with the client, and certificate revocation matches the client used for the description
+#pragma warning disable CA2000, CA5400
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        if (config.DisableSSLValidation)
+            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        return new HttpClient(handler, true) { Timeout = HttpClient.Timeout };
+#pragma warning restore CA2000, CA5400
     }
     private static readonly AsyncKeyedLocker<string> localFilesLock = new(o =>
     {
@@ -66,13 +87,14 @@ internal partial class OpenApiDocumentDownloadService
                     ClearCache = config.ClearCache,
                 };
                 var targetUri = APIsGuruSearchProvider.ChangeSourceUrlToGitHub(new Uri(inputPath)); // so updating existing clients doesn't break
-                var fileName = targetUri.GetFileName() is string name && !string.IsNullOrEmpty(name) ? name : "description.yml";
+                var fileName = DocumentCachingProvider.GetCacheFileName(targetUri);
                 input = await cachingProvider.GetDocumentAsync(targetUri, "generation", fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
                 LogLoadedRemoteSource();
             }
             catch (HttpRequestException ex)
             {
-                throw new InvalidOperationException($"Could not download the file at {inputPath}, reason: {ex.Message}", ex);
+                var safeException = DiagnosticFormatter.RedactHttpException(ex);
+                throw new InvalidOperationException($"Could not download the file at {DiagnosticFormatter.FormatLocation(inputPath)}, reason: {safeException.Message}", safeException);
             }
         else
             try
@@ -98,7 +120,11 @@ internal partial class OpenApiDocumentDownloadService
                 throw new InvalidOperationException($"Could not open the file at {inputPath}, reason: {ex.Message}", ex);
             }
         stopwatch.Stop();
-        LogReadOpenApiFile(stopwatch.ElapsedMilliseconds, inputPath);
+        if (Logger.IsEnabled(LogLevel.Trace))
+        {
+            var location = DiagnosticFormatter.FormatLocation(inputPath);
+            LogReadOpenApiFile(stopwatch.ElapsedMilliseconds, location);
+        }
         return (input, isDescriptionFromWorkspaceCopy);
     }
 
@@ -119,8 +145,9 @@ internal partial class OpenApiDocumentDownloadService
             LoadExternalRefs = true,
             LeaveStreamOpen = true,
         };
-        if (!config.AllowedExternalOrigins.Contains("*"))
-            settings.CustomExternalLoader = new AllowedExternalOriginsStreamLoader(HttpClient, config.AllowedExternalOrigins);
+        using var externalReferencesClient = config.AllowedExternalOrigins.Contains("*") ? null : CreateExternalReferencesClient(config);
+        if (externalReferencesClient is not null)
+            settings.CustomExternalLoader = new AllowedExternalOriginsStreamLoader(externalReferencesClient, config.AllowedExternalOrigins);
 
         // Add all extensions for generation
         settings.AddGenerationExtensions();
@@ -151,10 +178,31 @@ internal partial class OpenApiDocumentDownloadService
         {
             readResult = await OpenApiDocument.LoadAsync(input, settings: settings, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+        catch (ExternalReferenceLoadException ex)
+        {
+            if (Logger.IsEnabled(LogLevel.Critical))
+            {
+                var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
+                LogOpenApiParsingCriticalError(ex, location);
+            }
+            throw;
+        }
         catch (Exception ex)
         {
-            LogOpenApiParsingCriticalError(ex, config.OpenAPIFilePath);
-            throw;
+            // Validation can expose unresolved reference URLs before the external loader runs.
+            var location = DiagnosticFormatter.FormatLocation(config.OpenAPIFilePath);
+            var message = $"Could not parse specification {location} ({ex.GetType().Name}).";
+            Exception safeException = ex switch
+            {
+                TaskCanceledException canceled => new TaskCanceledException(message, null, canceled.CancellationToken),
+                OperationCanceledException canceled => new OperationCanceledException(message, canceled.CancellationToken),
+                _ => new InvalidOperationException(message),
+            };
+            if (Logger.IsEnabled(LogLevel.Critical))
+            {
+                LogOpenApiParsingCriticalError(safeException, location);
+            }
+            throw safeException;
         }
         stopwatch.Stop();
         if (generatingMode && readResult.Diagnostic?.Warnings is { Count: > 0 })

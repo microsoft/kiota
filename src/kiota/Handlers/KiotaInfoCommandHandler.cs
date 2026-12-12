@@ -131,7 +131,7 @@ internal class
                 catch (Exception ex)
                 {
                     invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                    invokeActivity?.AddException(ex);
+                    RecordException(invokeActivity, ex);
 #if DEBUG
                     logger.LogCritical(ex, "error getting information from the description: {exceptionMessage}",
                         ex.Message);
