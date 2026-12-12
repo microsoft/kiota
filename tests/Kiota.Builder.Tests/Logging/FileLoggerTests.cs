@@ -32,6 +32,20 @@ public sealed class FileLoggerTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_logDirectory, FileLogLogger.LogFileName)));
     }
 
+    [Theory]
+    [InlineData("https://user:password@example.com:8443/openapi%20file.yaml?sig=secret#fragment", "https://example.com:8443/openapi%20file.yaml")]
+    [InlineData("https://us%65r:pass%3Aword@example.com/openapi.yaml?token=secret%20suffix", "https://example.com/openapi.yaml")]
+    [InlineData("http://[::1]:8080/openapi.yaml?redirect=https%3A%2F%2Fother.example%2F%3Ftoken%3Dsecret#fragment", "http://[::1]:8080/openapi.yaml")]
+    [InlineData("https://example.com/openapi.yaml", "https://example.com/openapi.yaml")]
+    [InlineData("C:\\workspace\\openapi.yaml", "C:\\workspace\\openapi.yaml")]
+    [InlineData("https://user:password@", "[REDACTED URL]")]
+    [InlineData("  HTTPS://user:password@ ", "[REDACTED URL]")]
+    [InlineData("https:user:password@", "[REDACTED URL]")]
+    public void RemovesSensitiveUrlComponentsWithoutChangingLocalPaths(string location, string expected)
+    {
+        Assert.Equal(expected, DiagnosticFormatter.FormatLocation(location));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_logDirectory))

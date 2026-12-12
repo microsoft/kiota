@@ -1,6 +1,5 @@
 ﻿using System.CommandLine;
 using System.Diagnostics;
-using System.Text.Json;
 using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
@@ -62,7 +61,7 @@ internal class GenerateHandler : BaseKiotaCommandHandler
         {
             await CheckForNewVersionAsync(logger, cancellationToken).ConfigureAwait(false);
             logger.AppendInternalTracing();
-            logger.LogTrace("configuration: {configuration}", JsonSerializer.Serialize(Configuration, KiotaConfigurationJsonContext.Default.KiotaConfiguration));
+            LogConfiguration(logger, Configuration.Generation);
             try
             {
                 var workspaceStorageService = new WorkspaceConfigurationStorageService(Directory.GetCurrentDirectory());
@@ -120,7 +119,7 @@ internal class GenerateHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error generating the plugin: {ExceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached
