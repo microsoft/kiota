@@ -251,9 +251,17 @@ public static partial class OpenApiUrlTreeNodeExtensions
         // When building the union across operations, a name that is required by one operation but
         // optional in another must be represented by its optional occurrence: it cannot be inlined
         // as a required query parameter for every operation, but it still has to be expandable.
+        // Exception: a path-item-level required array parameter that needs exploded expansion has
+        // no per-operation override (path-item-level required names are always common), so every
+        // operation inheriting it depends on the shared template carrying the explode modifier.
+        // Keep that occurrence as the representative to preserve its serialization.
+        var pathItemExplodedRequiredParameters = (pathItem.Parameters ?? Enumerable.Empty<IOpenApiParameter>())
+                        .Where(static x => x.In == ParameterLocation.Query && x.Required && NeedsExplodedExpansion(x))
+                        .ToArray();
         var deduplicatedParameters = operationType is null ?
                         queryParameters.GroupBy(static x => x.Name!, StringComparer.Ordinal)
-                            .Select(static group => group.OrderBy(static x => x.Required ? 1 : 0).First()) :
+                            .Select(group => group.FirstOrDefault(x => pathItemExplodedRequiredParameters.Any(y => ReferenceEquals(y, x))) ??
+                                                group.OrderBy(static x => x.Required ? 1 : 0).First()) :
                         queryParameters.DistinctBy(static x => x.Name, StringComparer.Ordinal);
         return deduplicatedParameters
                         .OrderBy(static x => x.Name, StringComparer.Ordinal)
