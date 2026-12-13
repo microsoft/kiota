@@ -1428,6 +1428,83 @@ public sealed class OpenApiUrlTreeNodeExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void GetUrlTemplateForPathItem_KeepsOptionalParamsThatAreRequiredInSiblingOperations()
+    {
+        // Issue #8679: GET declares revision and lockId as optional while DELETE and PUT require lockId.
+        // lockId must stay expandable for GET instead of being dropped because a sibling requires it.
+        var doc = new OpenApiDocument { Paths = [] };
+        doc.Paths.Add("resource", new OpenApiPathItem
+        {
+            Operations = new Dictionary<HttpMethod, OpenApiOperation>
+            {
+                {
+                    HttpMethod.Delete, new()
+                    {
+                        Parameters =
+                        [
+                            new OpenApiParameter
+                            {
+                                Name = "lockId",
+                                In = ParameterLocation.Query,
+                                Required = true,
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                                Style = ParameterStyle.Simple,
+                            }
+                        ]
+                    }
+                },
+                {
+                    HttpMethod.Get, new()
+                    {
+                        Parameters =
+                        [
+                            new OpenApiParameter
+                            {
+                                Name = "revision",
+                                In = ParameterLocation.Query,
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.Integer },
+                                Style = ParameterStyle.Simple,
+                            },
+                            new OpenApiParameter
+                            {
+                                Name = "lockId",
+                                In = ParameterLocation.Query,
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                                Style = ParameterStyle.Simple,
+                            }
+                        ]
+                    }
+                },
+                {
+                    HttpMethod.Put, new()
+                    {
+                        Parameters =
+                        [
+                            new OpenApiParameter
+                            {
+                                Name = "lockId",
+                                In = ParameterLocation.Query,
+                                Required = true,
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                                Style = ParameterStyle.Simple,
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        var node = OpenApiUrlTreeNode.Create(doc, Label);
+        var childNode = node.Children.First().Value;
+
+        var template = childNode.GetUrlTemplateForPathItem();
+
+        Assert.Contains("revision", template);
+        Assert.Contains("lockId", template);
+        Assert.Equal(childNode.GetUrlTemplate(HttpMethod.Get), template);
+        Assert.NotEqual(childNode.GetUrlTemplate(HttpMethod.Delete), template);
+    }
+
+    [Fact]
     public void GetUrlTemplateForPathItem_ExcludesOperationSpecificRequiredParams_WhenMultipleGroupsExist()
     {
         // GET and POST have no params, DELETE has required confirm param

@@ -245,10 +245,17 @@ public static partial class OpenApiUrlTreeNodeExtensions
             (null, true) => pathItem.Operations!.SelectMany(static x => x.Value.Parameters ?? Enumerable.Empty<IOpenApiParameter>()).Where(static x => x.In == ParameterLocation.Query),
             _ => [],
         };
-        return (pathItem.Parameters ?? Enumerable.Empty<IOpenApiParameter>())
+        var queryParameters = (pathItem.Parameters ?? Enumerable.Empty<IOpenApiParameter>())
                         .Union(operationQueryParameters)
-                        .Where(static x => x.In == ParameterLocation.Query)
-                        .DistinctBy(static x => x.Name, StringComparer.Ordinal)
+                        .Where(static x => x.In == ParameterLocation.Query);
+        // When building the union across operations, a name that is required by one operation but
+        // optional in another must be represented by its optional occurrence: it cannot be inlined
+        // as a required query parameter for every operation, but it still has to be expandable.
+        var deduplicatedParameters = operationType is null ?
+                        queryParameters.GroupBy(static x => x.Name!, StringComparer.Ordinal)
+                            .Select(static group => group.OrderBy(static x => x.Required ? 1 : 0).First()) :
+                        queryParameters.DistinctBy(static x => x.Name, StringComparer.Ordinal);
+        return deduplicatedParameters
                         .OrderBy(static x => x.Name, StringComparer.Ordinal)
                         .ToArray() ?? [];
     }
