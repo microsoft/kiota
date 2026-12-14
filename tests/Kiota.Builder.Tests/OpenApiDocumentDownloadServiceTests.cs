@@ -720,7 +720,7 @@ components:
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderAllowsFullLocalPaths()
     {
-        var tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
+        var tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileName(Path.GetRandomFileName()));
         var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
         try
         {
