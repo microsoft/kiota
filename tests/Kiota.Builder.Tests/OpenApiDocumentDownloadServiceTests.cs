@@ -400,13 +400,21 @@ components:
         Assert.DoesNotContain("synthetic-", string.Join(Environment.NewLine, logger.Diagnostics), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AllowedExternalOriginsLoadMatchingReferences()
+    [Theory]
+    [InlineData("pattern")]
+    [InlineData("wildcard")]
+    [InlineData("mixed")]
+    public async Task AllowedExternalOriginsLoadMatchingReferences(string originKind)
     {
         var generationConfig = new GenerationConfiguration
         {
             OpenAPIFilePath = "https://example.com/openapi.yaml",
-            AllowedExternalOrigins = ["https://contoso.com/schemas/*"],
+            AllowedExternalOrigins = originKind switch
+            {
+                "wildcard" => ["*"],
+                "mixed" => ["https://example.com/schemas/*", "*"],
+                _ => ["https://contoso.com/schemas/*"],
+            },
         };
         var fakeLogger = new FakeLogger<OpenApiDocumentDownloadService>();
 
@@ -720,7 +728,7 @@ components:
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderAllowsFullLocalPaths()
     {
-        var tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), Path.GetFileName(Path.GetRandomFileName()));
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), Path.GetFileName(Path.GetRandomFileName()));
         var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
         try
         {
@@ -1004,7 +1012,106 @@ components:
         finally
         {
             if (linkCreated)
-                Directory.Delete(link);
+            {
+                if (OperatingSystem.IsWindows())
+                    Directory.Delete(link);
+                else
+                    File.Delete(link);
+            }
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "file")]
+    [InlineData(true, "file")]
+    [InlineData(false, "file-link")]
+    [InlineData(true, "file-link")]
+    [InlineData(false, "directory-link")]
+    [InlineData(true, "directory-link")]
+    public async Task AllowedExternalOriginsWildcardValidatesLocalReferencesDuringDocumentLoading(bool mixedOrigins, string kind)
+    {
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
+        var safeDirectory = Path.Join(tempDirectory, "safe");
+        var targetDirectory = Path.Join(tempDirectory, "outside");
+        var directoryLinkCreated = false;
+        try
+        {
+            Directory.CreateDirectory(targetDirectory);
+            var target = Path.Join(targetDirectory, "pet.yaml");
+            await File.WriteAllTextAsync(target, """
+openapi: 3.0.0
+info:
+  title: External schema
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        marker:
+          type: string
+""", TestContext.Current.CancellationToken);
+            var reference = Path.Join(safeDirectory, "pet.yaml");
+            if (kind == "directory-link")
+            {
+                try
+                {
+                    Directory.CreateSymbolicLink(safeDirectory, "outside");
+                    directoryLinkCreated = true;
+                }
+                catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+                {
+                    Assert.Skip("Windows directory symlinks require Developer Mode or the symbolic-link privilege.");
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(safeDirectory);
+                if (kind == "file-link")
+                {
+                    try
+                    {
+                        File.CreateSymbolicLink(reference, Path.Join("..", "outside", "pet.yaml"));
+                    }
+                    catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+                    {
+                        Assert.Skip("Windows file symlinks require Developer Mode or the symbolic-link privilege.");
+                    }
+                }
+                else
+                    File.Copy(target, reference);
+            }
+            using var input = CreateExternalReferenceDocument($"{new Uri(reference).AbsoluteUri}#/components/schemas/Pet");
+            var config = new GenerationConfiguration
+            {
+                OpenAPIFilePath = "openapi.yaml",
+                AllowedExternalOrigins = mixedOrigins ? ["https://example.com/schemas/*", "*"] : ["*"],
+            };
+            var service = new OpenApiDocumentDownloadService(_httpClient, new FakeLogger<OpenApiDocumentDownloadService>());
+            if (kind == "file")
+            {
+                var document = await service.GetDocumentFromStreamAsync(input, config, cancellationToken: TestContext.Current.CancellationToken);
+                Assert.NotNull(document?.Components?.Schemas?["Pet"].Properties?["marker"]);
+            }
+            else
+            {
+                var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() =>
+                    service.GetDocumentFromStreamAsync(input, config, cancellationToken: TestContext.Current.CancellationToken));
+                Assert.Contains("symbolic link or reparse point", exception.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (directoryLinkCreated)
+            {
+                if (OperatingSystem.IsWindows())
+                    Directory.Delete(safeDirectory);
+                else
+                    File.Delete(safeDirectory);
+            }
             if (Directory.Exists(tempDirectory))
                 Directory.Delete(tempDirectory, true);
         }
