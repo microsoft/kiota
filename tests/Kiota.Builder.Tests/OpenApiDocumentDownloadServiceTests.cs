@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -719,7 +720,7 @@ components:
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderAllowsFullLocalPaths()
     {
-        var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        var tempDirectory = Path.Combine(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
         var schemaPath = Path.Combine(tempDirectory, "schemas", "pet.yaml");
         try
         {
@@ -745,7 +746,7 @@ components:
     [Fact]
     public async Task AllowedExternalOriginsStreamLoaderAllowsWildcardFileUris()
     {
-        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
         var schemaPath = Path.Join(tempDirectory, "schemas", "pet.yaml");
         try
         {
@@ -855,7 +856,7 @@ components:
     [InlineData("nested/%2e%2e/pet.yaml", "pet.yaml")]
     public async Task AllowedExternalOriginsStreamLoaderLoadsCanonicalLocalPaths(string referencePath, string fileName)
     {
-        var tempDirectory = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
         var allowedDirectory = Path.Join(tempDirectory, "safe");
         try
         {
@@ -874,6 +875,136 @@ components:
         }
         finally
         {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task AllowedExternalOriginsStreamLoaderRejectsMissingLocalFiles()
+    {
+        var schemaPath = Path.Join(Directory.GetCurrentDirectory(), $"{Guid.NewGuid():N}.yaml");
+        using var httpClient = new HttpClient(new ResponseHandler());
+        var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [schemaPath]);
+
+        await Assert.ThrowsAsync<FileNotFoundException>(() => loader.LoadAsync(
+            new Uri(Path.Join(Directory.GetCurrentDirectory(), "openapi.yaml")),
+            new Uri(schemaPath),
+            TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("exact", "outside")]
+    [InlineData("path", "outside")]
+    [InlineData("uri", "outside")]
+    [InlineData("relative", "outside")]
+    [InlineData("*", "outside")]
+    [InlineData("path", "inside")]
+    [InlineData("path", "dangling")]
+    [InlineData("path", "chained")]
+    public async Task AllowedExternalOriginsStreamLoaderRejectsFileLinks(string originKind, string targetKind)
+    {
+        var relativeDirectory = Path.GetRandomFileName();
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), relativeDirectory);
+        var allowedDirectory = Path.Join(tempDirectory, "safe");
+        var link = Path.Join(allowedDirectory, "pet.yaml");
+        try
+        {
+            Directory.CreateDirectory(allowedDirectory);
+            var target = Path.Join(targetKind == "inside" ? allowedDirectory : tempDirectory, "target.yaml");
+            if (targetKind != "dangling")
+                await File.WriteAllTextAsync(target, "type: object", TestContext.Current.CancellationToken);
+            try
+            {
+                if (targetKind == "chained")
+                {
+                    var intermediate = Path.Join(allowedDirectory, "intermediate.yaml");
+                    File.CreateSymbolicLink(intermediate, Path.GetRelativePath(allowedDirectory, target));
+                    target = intermediate;
+                }
+                File.CreateSymbolicLink(link, Path.GetRelativePath(allowedDirectory, target));
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+            {
+                Assert.Skip("Windows file symlinks require Developer Mode or the symbolic-link privilege.");
+            }
+            var allowedOrigin = originKind switch
+            {
+                "exact" => link,
+                "path" => Path.Join(allowedDirectory, "*"),
+                "uri" => new Uri(Path.Join(allowedDirectory, "*")).AbsoluteUri,
+                "relative" => Path.Join(relativeDirectory, "safe", "*"),
+                _ => "*",
+            };
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [allowedOrigin]);
+
+            var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
+                new Uri(new Uri(Path.Join(tempDirectory, "openapi.yaml")).AbsoluteUri),
+                new Uri("safe/pet.yaml?sig=synthetic-query#synthetic-fragment", UriKind.Relative),
+                TestContext.Current.CancellationToken));
+
+            Assert.Contains("symbolic link or reparse point", exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("synthetic-", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AllowedExternalOriginsStreamLoaderRejectsDirectoryLinks(bool linkedAncestor, bool dangling)
+    {
+        var tempDirectory = Path.Join(Directory.GetCurrentDirectory(), Path.GetRandomFileName());
+        var target = Path.Join(tempDirectory, "outside");
+        var link = Path.Join(tempDirectory, "safe");
+        var linkCreated = false;
+        try
+        {
+            Directory.CreateDirectory(Path.Join(target, "nested"));
+            await File.WriteAllTextAsync(Path.Join(target, "nested", "pet.yaml"), "type: object", TestContext.Current.CancellationToken);
+            if (OperatingSystem.IsWindows())
+            {
+                var startInfo = new ProcessStartInfo(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "WindowsPowerShell", "v1.0", "powershell.exe"))
+                {
+                    UseShellExecute = false,
+                };
+                startInfo.ArgumentList.Add("-NoProfile");
+                startInfo.ArgumentList.Add("-NonInteractive");
+                startInfo.ArgumentList.Add("-Command");
+                startInfo.ArgumentList.Add($"New-Item -ItemType Junction -Path '{link.Replace("'", "''", StringComparison.Ordinal)}' -Target '{target.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction Stop | Out-Null");
+                using var process = Process.Start(startInfo);
+                Assert.NotNull(process);
+                await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+                Assert.Equal(0, process.ExitCode);
+            }
+            else
+                Directory.CreateSymbolicLink(link, "outside");
+            linkCreated = true;
+            if (dangling)
+                Directory.Delete(target, true);
+            var allowedDirectory = linkedAncestor ? Path.Join(link, "nested") : link;
+            using var httpClient = new HttpClient(new ResponseHandler());
+            var loader = (IStreamLoader)new AllowedExternalOriginsStreamLoader(httpClient, [Path.Join(allowedDirectory, "*")]);
+
+            var exception = await Assert.ThrowsAsync<ExternalReferenceLoadException>(() => loader.LoadAsync(
+                new Uri(Path.Join(tempDirectory, "openapi.yaml")),
+                new Uri(Path.Join(link, "nested", "pet.yaml")),
+                TestContext.Current.CancellationToken));
+
+            Assert.Contains("symbolic link or reparse point", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (linkCreated)
+                Directory.Delete(link);
             if (Directory.Exists(tempDirectory))
                 Directory.Delete(tempDirectory, true);
         }
