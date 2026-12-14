@@ -50,7 +50,7 @@ internal class InitHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
                 logger.LogCritical(ex, "error initializing the workspace configuration");
                 return 1;
             }
