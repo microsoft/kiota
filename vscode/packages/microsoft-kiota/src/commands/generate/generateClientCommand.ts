@@ -163,10 +163,10 @@ export class GenerateClientCommand extends Command {
           );
           this._openApiTreeProvider.closeDescription();
           await updateTreeViewIcons(treeViewId, false);
-        } catch (error) {
+        } catch {
           const reporter = new TelemetryReporter(this._context.extension.packageJSON.telemetryInstrumentationKey);
           reporter.sendTelemetryEvent("DeepLinked fx-extension.createprojectfromkiota", {
-            "error": JSON.stringify(error)
+            "error": "toolkit_project_creation_failed"
           });
         }
       } else {
