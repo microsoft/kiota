@@ -12969,6 +12969,24 @@ components:
                             $ref: '#/components/schemas/Thing'
             components:
               schemas:
+                DiscriminatedBase:
+                  type: object
+                  discriminator:
+                    propertyName: kind
+                    mapping:
+                      derived: '#/components/schemas/DiscriminatedDerived'
+                  properties:
+                    kind:
+                      type: string
+                    id:
+                      type: string
+                DiscriminatedDerived:
+                  allOf:
+                    - $ref: '#/components/schemas/DiscriminatedBase'
+                    - type: object
+                      properties:
+                        extra:
+                          type: string
                 Base:
                   type: object
                   properties:
@@ -12988,6 +13006,10 @@ components:
                       type: [object, 'null']
                       {{unionKind}}:
                         {{branches.Replace("\n", "\n            ")}}
+                    discriminatedChild:
+                      type: [object, 'null']
+                      {{unionKind}}:
+                        {{branches.Replace("#/components/schemas/Derived", "#/components/schemas/DiscriminatedDerived").Replace("\n", "\n            ")}}
             """;
 
         await using var stream = await GetDocumentStreamAsync(description);
@@ -13006,6 +13028,14 @@ components:
         Assert.Equal("Base", derivedClass.StartBlock.Inherits?.Name);
         Assert.Single(derivedClass.Properties, static x => x.Name == "extra");
         Assert.Null(codeModel.FindChildByName<CodeClass>("Thing_child"));
+
+        var discChildProp = Assert.Single(thingClass.Properties, static x => x.Name == "discriminatedChild");
+        var discChildType = Assert.IsType<CodeType>(discChildProp.Type);
+        var discDerivedClass = Assert.IsType<CodeClass>(discChildType.TypeDefinition);
+        Assert.Equal("DiscriminatedDerived", discDerivedClass.Name);
+        Assert.Equal("DiscriminatedBase", discDerivedClass.StartBlock.Inherits?.Name);
+        Assert.Single(discDerivedClass.Properties, static x => x.Name == "extra");
+        Assert.Null(codeModel.FindChildByName<CodeClass>("Thing_discriminatedChild"));
     }
 
     [Theory]
@@ -13358,5 +13388,60 @@ components:
         var nestedMatrixProp = Assert.Single(thingClass.Properties, static x => x.Name == "nestedMatrix");
         Assert.Equal(KiotaBuilder.UntypedNodeName, nestedMatrixProp.Type.Name);
         Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.None, nestedMatrixProp.Type.CollectionKind);
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task ResolvesSingleReferenceAllOfEnumMemberInUnionAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Single-ref allOf enum member in union reproduction
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /things:
+                get:
+                  operationId: listThings
+                  responses:
+                    '200':
+                      description: A thing
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/Thing'
+            components:
+              schemas:
+                Decision:
+                  type: string
+                  enum: [approve, deny]
+                Thing:
+                  type: object
+                  properties:
+                    status:
+                      {{unionKind}}:
+                        - type: string
+                        - allOf:
+                            - $ref: '#/components/schemas/Decision'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+        var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
+        var statusProp = Assert.Single(thingClass.Properties, static x => x.Name == "status");
+        var composedType = Assert.IsAssignableFrom<CodeComposedTypeBase>(statusProp.Type);
+        Assert.Contains(composedType.Types, static x => x.Name == "string");
+        var enumMember = Assert.Single(composedType.Types, static x => x.TypeDefinition is CodeEnum);
+        var decisionEnum = Assert.IsType<CodeEnum>(enumMember.TypeDefinition);
+        Assert.Equal("Decision", decisionEnum.Name);
     }
 }
