@@ -13418,6 +13418,18 @@ components:
                 Decision:
                   type: string
                   enum: [approve, deny]
+                Approval:
+                  type: string
+                  enum: [yes, no]
+                Outcome:
+                  type: string
+                  enum: [pass, fail]
+                MixedArray:
+                  type: array
+                  items:
+                    {{unionKind}}:
+                      - type: string
+                      - type: integer
                 Thing:
                   type: object
                   properties:
@@ -13426,6 +13438,23 @@ components:
                         - type: string
                         - allOf:
                             - $ref: '#/components/schemas/Decision'
+                    statusWithScalar:
+                      {{unionKind}}:
+                        - type: string
+                        - allOf:
+                            - $ref: '#/components/schemas/Approval'
+                            - type: string
+                    statusWithDescription:
+                      {{unionKind}}:
+                        - type: string
+                        - allOf:
+                            - $ref: '#/components/schemas/Outcome'
+                            - description: Outcome value
+                    boolOrMixedArray:
+                      {{unionKind}}:
+                        - type: boolean
+                        - allOf:
+                            - $ref: '#/components/schemas/MixedArray'
             """;
 
         await using var stream = await GetDocumentStreamAsync(description);
@@ -13437,11 +13466,21 @@ components:
         var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
         Assert.NotNull(modelsNS);
         var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
-        var statusProp = Assert.Single(thingClass.Properties, static x => x.Name == "status");
-        var composedType = Assert.IsAssignableFrom<CodeComposedTypeBase>(statusProp.Type);
-        Assert.Contains(composedType.Types, static x => x.Name == "string");
-        var enumMember = Assert.Single(composedType.Types, static x => x.TypeDefinition is CodeEnum);
-        var decisionEnum = Assert.IsType<CodeEnum>(enumMember.TypeDefinition);
-        Assert.Equal("Decision", decisionEnum.Name);
+
+        foreach (var (propName, expectedEnumName) in new[] { ("status", "Decision"), ("statusWithScalar", "Approval"), ("statusWithDescription", "Outcome") })
+        {
+            var statusProp = Assert.Single(thingClass.Properties, x => x.Name == propName);
+            var composedType = Assert.IsAssignableFrom<CodeComposedTypeBase>(statusProp.Type);
+            Assert.Contains(composedType.Types, static x => x.Name == "string");
+            var enumMember = Assert.Single(composedType.Types, static x => x.TypeDefinition is CodeEnum);
+            var resolvedEnum = Assert.IsType<CodeEnum>(enumMember.TypeDefinition);
+            Assert.Equal(expectedEnumName, resolvedEnum.Name);
+        }
+
+        var mixedArrayProp = Assert.Single(thingClass.Properties, static x => x.Name == "boolOrMixedArray");
+        var mixedArrayUnion = Assert.IsAssignableFrom<CodeComposedTypeBase>(mixedArrayProp.Type);
+        Assert.Contains(mixedArrayUnion.Types, static x => x.Name == "boolean");
+        Assert.Contains(mixedArrayUnion.Types, static x => x.Name == KiotaBuilder.UntypedNodeName);
+        Assert.DoesNotContain(mixedArrayUnion.Types, static x => x.Name is "string" or "integer");
     }
 }
