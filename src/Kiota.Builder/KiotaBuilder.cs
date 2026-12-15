@@ -2072,6 +2072,28 @@ public partial class KiotaBuilder
         if (schemas is not null)
             foreach (var currentSchema in schemas.Where(static x => !x.IsNullOnly()))
             {
+                if (!currentSchema.IsReferencedSchema()
+                    && string.IsNullOrEmpty(currentSchema.Discriminator?.PropertyName)
+                    && !currentSchema.HasAnyProperty()
+                    && !currentSchema.IsEnum()
+                    && currentSchema.Items is null
+                    && string.IsNullOrEmpty(currentSchema.Format)
+                    && currentSchema.AnyOf is not { Count: > 0 }
+                    && currentSchema.OneOf is not { Count: > 0 }
+                    && GetSingleNonNullReference(currentSchema.AllOf, null) is { } singleAllOfRef)
+                {
+                    var resolvedType = CreateModelDeclarations(currentNode, singleAllOfRef, operation, codeNamespace, string.Empty, isRequestBody: isRequestBody);
+                    var resolvedTypes = resolvedType switch
+                    {
+                        CodeType singleType => [singleType],
+                        CodeComposedTypeBase composed => composed.Types.Select(static x => (CodeType)x.Clone()),
+                        _ => Enumerable.Empty<CodeType>(),
+                    };
+                    foreach (var memberType in resolvedTypes)
+                        if (!unionType.ContainsType(memberType))
+                            unionType.AddType(memberType);
+                    continue;
+                }
                 var shortestNamespace = GetShortestNamespace(codeNamespace, currentSchema);
                 var className = currentSchema.GetSchemaName().CleanupSymbolName();
                 if (string.IsNullOrEmpty(className))
@@ -2137,7 +2159,7 @@ public partial class KiotaBuilder
         // or { type: [object, null], oneOf: [$ref: X, { type: null }] }) as well as degenerate single-entry unions.
         // Without unwrapping, the wrapper gets treated as an inline object (dropping inherited allOf properties),
         // and self-referential properties like "innerError" or "parent" cause infinite recursion.
-        if (string.IsNullOrEmpty(schema.GetDiscriminatorPropertyName())
+        if (string.IsNullOrEmpty(schema.Discriminator?.PropertyName)
             && !schema.HasAnyProperty()
             && !schema.IsEnum()
             && schema.Items is null
