@@ -2395,7 +2395,7 @@ public partial class KiotaBuilder
                 var targetNamespace = GetShortestNamespace(codeNamespace, schema.Items);
                 type = CreateModelDeclarations(currentNode, schema.Items, operation, targetNamespace, string.Empty, typeNameForInlineSchema: typeNameForInlineSchema, isRequestBody: isRequestBody);
             }
-            if (type is null)
+            if (type is null || type.IsCollection)
                 return new CodeType { Name = UntypedNodeName, IsExternal = true };
             type.CollectionKind = CodeTypeBase.CodeTypeCollectionKind.Complex;
             return type;

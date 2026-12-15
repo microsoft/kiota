@@ -103,7 +103,7 @@ public static class OpenApiSchemaExtensions
     }
     public static bool IsInclusiveUnion(this IOpenApiSchema? schema, uint exclusiveMinimumNumberOfEntries = 1)
     {
-        return schema?.AnyOf?.Count(static x => IsSemanticallyMeaningful(x, true)) > exclusiveMinimumNumberOfEntries;
+        return schema?.AnyOf?.Count(static x => IsMeaningfulUnionBranch(x)) > exclusiveMinimumNumberOfEntries;
         // so we don't consider any of object/nullable as a union type
     }
 
@@ -270,9 +270,19 @@ public static class OpenApiSchemaExtensions
     public static bool IsExclusiveUnion(this IOpenApiSchema? schema, uint exclusiveMinimumNumberOfEntries = 1)
     {
         if (schema is null) return false;
-        return schema.OneOf?.Count(static x => IsSemanticallyMeaningful(x, true)) > exclusiveMinimumNumberOfEntries ||
+        return schema.OneOf?.Count(static x => IsMeaningfulUnionBranch(x)) > exclusiveMinimumNumberOfEntries ||
             schema.IsArrayOfTypes();
         // so we don't consider one of object/nullable as a union type
+    }
+    private static bool IsMeaningfulUnionBranch(IOpenApiSchema? schema, HashSet<IOpenApiSchema>? visited = null)
+    {
+        if (schema is null || schema.IsNullOnly()) return false;
+        if (schema.IsSemanticallyMeaningful(true)) return true;
+        visited ??= new(ReferenceEqualityComparer.Instance);
+        if (!visited.Add(schema)) return false;
+        return schema.AllOf?.Any(x => IsMeaningfulUnionBranch(x, visited)) == true ||
+               schema.AnyOf?.Any(x => IsMeaningfulUnionBranch(x, visited)) == true ||
+               schema.OneOf?.Any(x => IsMeaningfulUnionBranch(x, visited)) == true;
     }
     public static bool IsArrayOfTypes(this IOpenApiSchema? schema)
     {

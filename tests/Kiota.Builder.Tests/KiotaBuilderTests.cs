@@ -13283,4 +13283,80 @@ components:
         var nullableDecisionEnum = Assert.IsType<CodeEnum>(nullableDecisionType.TypeDefinition);
         Assert.Equal("Decision", nullableDecisionEnum.Name);
     }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task RetainsComposedObjectAndNestedArrayUnionsAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Composed branch and nested array union reproduction
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /things:
+                get:
+                  operationId: listThings
+                  responses:
+                    '200':
+                      description: A thing
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/Thing'
+            components:
+              schemas:
+                StringArray:
+                  type: array
+                  items:
+                    type: string
+                Thing:
+                  type: object
+                  properties:
+                    composedOrInt:
+                      {{unionKind}}:
+                        - type: integer
+                        - allOf:
+                            - type: object
+                              properties:
+                                id:
+                                  type: string
+                            - type: object
+                              properties:
+                                label:
+                                  type: string
+                        - type: 'null'
+                    nestedMatrix:
+                      type: array
+                      items:
+                        {{unionKind}}:
+                          - $ref: '#/components/schemas/StringArray'
+                          - type: 'null'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+        var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
+
+        var composedProp = Assert.Single(thingClass.Properties, static x => x.Name == "composedOrInt");
+        var composedType = Assert.IsAssignableFrom<CodeComposedTypeBase>(composedProp.Type);
+        Assert.Contains(composedType.Types, static x => x.Name == "integer");
+        var composedObjectMember = Assert.Single(composedType.Types, static x => x.TypeDefinition is CodeClass);
+        var composedObjectClass = Assert.IsType<CodeClass>(composedObjectMember.TypeDefinition);
+        Assert.Single(composedObjectClass.Properties, static x => x.Name == "id");
+        Assert.Single(composedObjectClass.Properties, static x => x.Name == "label");
+
+        var nestedMatrixProp = Assert.Single(thingClass.Properties, static x => x.Name == "nestedMatrix");
+        Assert.Equal(KiotaBuilder.UntypedNodeName, nestedMatrixProp.Type.Name);
+        Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.None, nestedMatrixProp.Type.CollectionKind);
+    }
 }
