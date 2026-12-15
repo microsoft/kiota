@@ -1564,6 +1564,64 @@ public sealed class OpenApiUrlTreeNodeExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void GetUrlTemplateForPathItem_PreservesCommaJoinedExpansion_ForInheritedRequiredNonExplodedArrayParams()
+    {
+        // Inverse of the exploded case: a path-item-level required array with explode=false is
+        // inherited by every operation without an override. When one operation redeclares the
+        // name as optional with explode=true, the shared template must keep the comma-joined
+        // form (?ids={ids}) so inheriting operations still serialize as ids=a,b instead of
+        // ids=a&ids=b.
+        var doc = new OpenApiDocument { Paths = [] };
+        doc.Paths.Add("resource", new OpenApiPathItem
+        {
+            Parameters =
+            [
+                new OpenApiParameter
+                {
+                    Name = "ids",
+                    In = ParameterLocation.Query,
+                    Required = true,
+                    Explode = false,
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.Array },
+                    Style = ParameterStyle.Form,
+                }
+            ],
+            Operations = new Dictionary<HttpMethod, OpenApiOperation>
+            {
+                {
+                    HttpMethod.Get, new()
+                    {
+                        Parameters =
+                        [
+                            new OpenApiParameter
+                            {
+                                Name = "ids",
+                                In = ParameterLocation.Query,
+                                Explode = true,
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                                Style = ParameterStyle.Form,
+                            }
+                        ]
+                    }
+                },
+                { HttpMethod.Delete, new() }
+            }
+        });
+        var node = OpenApiUrlTreeNode.Create(doc, Label);
+        var childNode = node.Children.First().Value;
+
+        var template = childNode.GetUrlTemplateForPathItem();
+
+        Assert.Contains("?ids={ids}", template);
+        Assert.DoesNotContain("{?ids*}", template);
+        // DELETE inherits the path-item-level definition and gets no override,
+        // so its template must carry the same comma-joined serialization.
+        Assert.False(childNode.HasOperationSpecificRequiredQueryParameters(HttpMethod.Delete));
+        Assert.Equal(template, childNode.GetUrlTemplate(HttpMethod.Delete));
+        Assert.Equal(template, childNode.GetUrlTemplate(HttpMethod.Get));
+    }
+
+    [Fact]
     public void GetUrlTemplateForPathItem_ExcludesOperationSpecificRequiredParams_WhenMultipleGroupsExist()
     {
         // GET and POST have no params, DELETE has required confirm param
