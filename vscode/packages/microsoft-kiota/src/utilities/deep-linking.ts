@@ -58,10 +58,10 @@ export interface IntegrationParams {
 
 export function getDeepLinkTelemetryProperties(queryParameters: Partial<IntegrationParams>, hasValidationErrors: boolean): Record<string, string> {
   const kind = queryParameters.kind?.toLowerCase();
-  const language = queryParameters.language?.toLowerCase();
+  const language = typeof queryParameters.language === "string" ? queryParameters.language.toLowerCase() : undefined;
   return {
     kind: kind === "client" ? "client" : kind === "plugin" ? "plugin" : "invalid",
-    language: allGenerationLanguagesToString().find(value => value.toLowerCase() === language) ?? (language ? "invalid" : "unspecified"),
+    language: allGenerationLanguagesToString().find(value => value.toLowerCase() === language) ?? (queryParameters.language == null || language === "" ? "unspecified" : "invalid"),
     validationStatus: hasValidationErrors ? "invalid" : "valid"
   };
 }

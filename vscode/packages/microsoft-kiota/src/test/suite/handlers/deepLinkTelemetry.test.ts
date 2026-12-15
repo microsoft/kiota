@@ -72,6 +72,23 @@ suite("Deep-link telemetry", () => {
     }
   ];
 
+  for (const language of [123, false, { secret: marker }]) {
+    test(`search command continues for a non-string ${typeof language} language`, async () => {
+      const input: Partial<IntegrationParams> = JSON.parse(JSON.stringify({ kind: "client", language }));
+      const [expected, errors] = validateDeepLinkQueryParams(input);
+      assert.ok(errors.length > 0);
+
+      await new SearchOrOpenApiDescriptionCommand(provider, context).execute(input);
+
+      sinon.assert.calledOnce(searchSteps);
+      sinon.assert.calledOnceWithExactly(reporter, "DeepLinked searchOrOpenApiDescription", {
+        kind: "client", language: "invalid", validationStatus: "invalid"
+      });
+      assert.deepStrictEqual(getDeepLinkParams(), expected);
+      assert.ok(!JSON.stringify(reporter.firstCall.args).includes(marker));
+    });
+  }
+
   for (const entryPoint of ["URI handler", "search command"]) {
     for (const scenario of scenarios) {
       test(`${entryPoint} excludes sensitive data from telemetry for ${scenario.name}`, async () => {
