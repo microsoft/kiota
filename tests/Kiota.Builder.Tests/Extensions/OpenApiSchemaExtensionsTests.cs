@@ -1222,4 +1222,38 @@ public class OpenApiSchemaExtensionsTests
             },
         }.IsArray());
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnionClassificationCountsMeaningfulNestedCompositions(bool useOneOf)
+    {
+        var composedObjectBranch = new OpenApiSchema
+        {
+            AllOf =
+            [
+                new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Object,
+                    Properties = new Dictionary<string, IOpenApiSchema>
+                    {
+                        ["id"] = new OpenApiSchema { Type = JsonSchemaType.String },
+                    },
+                },
+            ],
+        };
+        var nullOnlyComposition = new OpenApiSchema
+        {
+            AllOf = [new OpenApiSchema { Type = JsonSchemaType.Null }],
+        };
+        var nullBranch = new OpenApiSchema { Type = JsonSchemaType.Null };
+        IList<IOpenApiSchema> meaningfulBranches = [numberSchema, composedObjectBranch, nullBranch];
+        var unionSchema = useOneOf ? new OpenApiSchema { OneOf = meaningfulBranches } : new OpenApiSchema { AnyOf = meaningfulBranches };
+        Assert.Equal(!useOneOf, unionSchema.IsInclusiveUnion());
+        Assert.Equal(useOneOf, unionSchema.IsExclusiveUnion());
+
+        IList<IOpenApiSchema> nullWrappedBranches = [numberSchema, nullOnlyComposition];
+        var nullablePrimitiveSchema = useOneOf ? new OpenApiSchema { OneOf = nullWrappedBranches } : new OpenApiSchema { AnyOf = nullWrappedBranches };
+        Assert.False(nullablePrimitiveSchema.IsInclusiveUnion());
+        Assert.False(nullablePrimitiveSchema.IsExclusiveUnion());
+    }
 }
