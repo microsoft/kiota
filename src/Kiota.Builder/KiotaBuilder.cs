@@ -1380,7 +1380,7 @@ public partial class KiotaBuilder
         normalizedDefaultValue = $"\"{defaultValue}\"";
         return true;
     }
-    private static readonly HashSet<JsonSchemaType> typeNamesToSkip = [JsonSchemaType.Object, JsonSchemaType.Array, JsonSchemaType.Object | JsonSchemaType.Null, JsonSchemaType.Array | JsonSchemaType.Null];
+    private static readonly HashSet<JsonSchemaType> typeNamesToSkip = [JsonSchemaType.Null, JsonSchemaType.Object, JsonSchemaType.Array, JsonSchemaType.Object | JsonSchemaType.Null, JsonSchemaType.Array | JsonSchemaType.Null];
     internal static readonly HashSet<string> numericFormats = new(StringComparer.OrdinalIgnoreCase) { "int8", "uint8", "int16", "uint16", "int32", "int64", "float", "double", "decimal" };
     private static CodeType? GetPrimitiveType(IOpenApiSchema? typeSchema, string? childType = default)
     {
@@ -2070,8 +2070,31 @@ public partial class KiotaBuilder
             }
         var membersWithNoName = 0;
         if (schemas is not null)
-            foreach (var currentSchema in schemas)
+            foreach (var currentSchema in schemas.Where(static x => !x.IsNullOnly()))
             {
+                if (!currentSchema.IsReferencedSchema()
+                    && string.IsNullOrEmpty(currentSchema.Discriminator?.PropertyName)
+                    && !currentSchema.HasAnyProperty()
+                    && !currentSchema.IsEnum()
+                    && currentSchema.Items is null
+                    && string.IsNullOrEmpty(currentSchema.Format)
+                    && currentSchema.AnyOf is not { Count: > 0 }
+                    && currentSchema.OneOf is not { Count: > 0 }
+                    && GetSingleNonNullAllOfReference(currentSchema.AllOf) is { } singleAllOfRef)
+                {
+                    var resolvedType = CreateModelDeclarations(currentNode, singleAllOfRef, operation, codeNamespace, string.Empty, isRequestBody: isRequestBody);
+                    var resolvedTypes = resolvedType switch
+                    {
+                        CodeType singleType => [singleType],
+                        CodeComposedTypeBase composed when composed.IsCollection => [new CodeType { Name = UntypedNodeName, IsExternal = true }],
+                        CodeComposedTypeBase composed => composed.Types.Select(static x => (CodeType)x.Clone()),
+                        _ => Enumerable.Empty<CodeType>(),
+                    };
+                    foreach (var memberType in resolvedTypes)
+                        if (!unionType.ContainsType(memberType))
+                            unionType.AddType(memberType);
+                    continue;
+                }
                 var shortestNamespace = GetShortestNamespace(codeNamespace, currentSchema);
                 var className = currentSchema.GetSchemaName().CleanupSymbolName();
                 if (string.IsNullOrEmpty(className))
@@ -2131,17 +2154,20 @@ public partial class KiotaBuilder
             typeNameForInlineSchema = string.Empty;
         }
 
-        // Unwrap single-entry anyOf/oneOf wrappers that contain only a $ref and no discriminator or own properties.
-        // This covers the OpenAPI 3.1 nullable reference pattern (e.g. { type: [object, null], anyOf: [$ref: X] })
-        // as well as degenerate single-entry unions. Without unwrapping, the wrapper gets treated as an inline
-        // object, and self-referential properties like "innerError" or "parent" cause infinite recursion because
-        // each iteration creates a uniquely-named inline class.
-        if (string.IsNullOrEmpty(schema.GetDiscriminatorPropertyName())
+        // Unwrap single-entry anyOf/oneOf wrappers (or single non-null reference + null-only branches)
+        // that contain only a $ref and no discriminator or own properties.
+        // This covers the OpenAPI 3.1 nullable reference pattern (e.g. { type: [object, null], anyOf: [$ref: X] }
+        // or { type: [object, null], oneOf: [$ref: X, { type: null }] }) as well as degenerate single-entry unions.
+        // Without unwrapping, the wrapper gets treated as an inline object (dropping inherited allOf properties),
+        // and self-referential properties like "innerError" or "parent" cause infinite recursion.
+        if (string.IsNullOrEmpty(schema.Discriminator?.PropertyName)
             && !schema.HasAnyProperty()
-            && ((schema.AnyOf is { Count: 1 } && schema.AnyOf[0].IsReferencedSchema())
-                || (schema.OneOf is { Count: 1 } && schema.OneOf[0].IsReferencedSchema())))
+            && !schema.IsEnum()
+            && schema.Items is null
+            && schema.AllOf is not { Count: > 0 }
+            && (GetSingleNonNullReference(schema.AnyOf, schema.OneOf) ?? GetSingleNonNullReference(schema.OneOf, schema.AnyOf)) is { } innerRef
+            && (string.IsNullOrEmpty(schema.Format) || innerRef.IsEnum() || innerRef.IsComposedEnum()))
         {
-            var innerRef = schema.AnyOf is { Count: 1 } ? schema.AnyOf[0] : schema.OneOf![0];
             return CreateModelDeclarations(currentNode, innerRef, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody, isViaDiscriminator);
         }
 
@@ -2358,6 +2384,67 @@ public partial class KiotaBuilder
                schema.AnyOf?.Any(x => ContainsDynamicReference(x, visited)) == true ||
                schema.OneOf?.Any(x => ContainsDynamicReference(x, visited)) == true;
     }
+    private static IOpenApiSchema? GetSingleNonNullReference(IList<IOpenApiSchema>? primary, IList<IOpenApiSchema>? secondary)
+    {
+        if (primary is not { Count: > 0 } || secondary is { Count: > 0 })
+            return null;
+        IOpenApiSchema? candidate = null;
+        foreach (var entry in primary)
+        {
+            if (entry.IsNullOnly())
+                continue;
+            if (candidate is not null)
+                return null;
+            candidate = entry;
+        }
+        return candidate is not null && candidate.IsReferencedSchema() ? candidate : null;
+    }
+    private static bool IsConstraintFreeSchema(IOpenApiSchema schema)
+    {
+        return !schema.HasAnyProperty()
+            && schema.Items is null
+            && schema.Enum is not { Count: > 0 }
+            && string.IsNullOrEmpty(schema.Format)
+            && string.IsNullOrEmpty(schema.GetReferenceId())
+            && string.IsNullOrEmpty(schema.DynamicRef)
+            && string.IsNullOrEmpty(schema.Discriminator?.PropertyName)
+            && schema.AdditionalProperties is null
+            && schema.AnyOf is not { Count: > 0 }
+            && schema.OneOf is not { Count: > 0 }
+            && schema.AllOf is not { Count: > 0 };
+    }
+    private static IOpenApiSchema? GetSingleNonNullAllOfReference(IList<IOpenApiSchema>? allOf)
+    {
+        if (allOf is not { Count: > 0 })
+            return null;
+        IOpenApiSchema? candidate = null;
+        List<IOpenApiSchema>? scalarSiblings = null;
+        foreach (var entry in allOf)
+        {
+            if (entry.IsNullOnly())
+                continue;
+            if (entry.IsReferencedSchema())
+            {
+                if (candidate is not null)
+                    return null;
+                candidate = entry;
+                continue;
+            }
+            if (!IsConstraintFreeSchema(entry))
+                return null;
+            if (entry.Type is null)
+                continue; // annotation-only sibling (e.g. description/title)
+            if ((entry.Type & ~JsonSchemaType.Null) is not JsonSchemaType.String)
+                return null;
+            scalarSiblings ??= [];
+            scalarSiblings.Add(entry);
+        }
+        if (candidate is null)
+            return null;
+        if (scalarSiblings is null)
+            return candidate;
+        return candidate.IsEnum() || candidate.IsComposedEnum() ? candidate : null;
+    }
     private CodeTypeBase CreateCollectionModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, CodeNamespace codeNamespace, string suffixForInlineSchema, IOpenApiResponse? response, string typeNameForInlineSchema, bool isRequestBody)
     {
         var shouldPush = schema.Definitions?.Values.Any(static d => !string.IsNullOrEmpty(d.DynamicAnchor)) == true;
@@ -2367,7 +2454,9 @@ public partial class KiotaBuilder
         {
             CodeTypeBase? type = GetPrimitiveType(schema.Items);
             var isEnumOrComposedCollectionType = schema.Items.IsEnum()
-                                        || schema.Items.IsComposedEnum() && string.IsNullOrEmpty(schema.Items?.Format);
+                                        || (schema.Items.IsComposedEnum()
+                                            || ((schema.Items.IsInclusiveUnion() || schema.Items.IsExclusiveUnion()) && schema.Items?.IsODataPrimitiveType() is not true))
+                                           && string.IsNullOrEmpty(schema.Items?.Format);
             if ((string.IsNullOrEmpty(type?.Name)
                    || isEnumOrComposedCollectionType)
                    && schema.Items != null)
@@ -2375,7 +2464,7 @@ public partial class KiotaBuilder
                 var targetNamespace = GetShortestNamespace(codeNamespace, schema.Items);
                 type = CreateModelDeclarations(currentNode, schema.Items, operation, targetNamespace, string.Empty, typeNameForInlineSchema: typeNameForInlineSchema, isRequestBody: isRequestBody);
             }
-            if (type is null)
+            if (type is null || type.IsCollection)
                 return new CodeType { Name = UntypedNodeName, IsExternal = true };
             type.CollectionKind = CodeTypeBase.CodeTypeCollectionKind.Complex;
             return type;
