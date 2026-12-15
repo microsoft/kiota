@@ -61,7 +61,7 @@ export function getDeepLinkTelemetryProperties(queryParameters: Partial<Integrat
   const language = typeof queryParameters.language === "string" ? queryParameters.language.toLowerCase() : undefined;
   return {
     kind: kind === "client" ? "client" : kind === "plugin" ? "plugin" : "invalid",
-    language: allGenerationLanguagesToString().find(value => value.toLowerCase() === language) ?? (queryParameters.language == null || language === "" ? "unspecified" : "invalid"),
+    language: allGenerationLanguagesToString().find(value => value.toLowerCase() === language) ?? (queryParameters.language === undefined || queryParameters.language === null || language === "" ? "unspecified" : "invalid"),
     validationStatus: hasValidationErrors ? "invalid" : "valid"
   };
 }
