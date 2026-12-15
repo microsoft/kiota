@@ -2080,12 +2080,13 @@ public partial class KiotaBuilder
                     && string.IsNullOrEmpty(currentSchema.Format)
                     && currentSchema.AnyOf is not { Count: > 0 }
                     && currentSchema.OneOf is not { Count: > 0 }
-                    && GetSingleNonNullReference(currentSchema.AllOf, null) is { } singleAllOfRef)
+                    && GetSingleNonNullAllOfReference(currentSchema.AllOf) is { } singleAllOfRef)
                 {
                     var resolvedType = CreateModelDeclarations(currentNode, singleAllOfRef, operation, codeNamespace, string.Empty, isRequestBody: isRequestBody);
                     var resolvedTypes = resolvedType switch
                     {
                         CodeType singleType => [singleType],
+                        CodeComposedTypeBase composed when composed.IsCollection => [new CodeType { Name = UntypedNodeName, IsExternal = true }],
                         CodeComposedTypeBase composed => composed.Types.Select(static x => (CodeType)x.Clone()),
                         _ => Enumerable.Empty<CodeType>(),
                     };
@@ -2397,6 +2398,52 @@ public partial class KiotaBuilder
             candidate = entry;
         }
         return candidate is not null && candidate.IsReferencedSchema() ? candidate : null;
+    }
+    private static bool IsConstraintFreeSchema(IOpenApiSchema schema)
+    {
+        return !schema.HasAnyProperty()
+            && schema.Items is null
+            && schema.Enum is not { Count: > 0 }
+            && string.IsNullOrEmpty(schema.Format)
+            && string.IsNullOrEmpty(schema.GetReferenceId())
+            && string.IsNullOrEmpty(schema.DynamicRef)
+            && string.IsNullOrEmpty(schema.Discriminator?.PropertyName)
+            && schema.AdditionalProperties is null
+            && schema.AnyOf is not { Count: > 0 }
+            && schema.OneOf is not { Count: > 0 }
+            && schema.AllOf is not { Count: > 0 };
+    }
+    private static IOpenApiSchema? GetSingleNonNullAllOfReference(IList<IOpenApiSchema>? allOf)
+    {
+        if (allOf is not { Count: > 0 })
+            return null;
+        IOpenApiSchema? candidate = null;
+        List<IOpenApiSchema>? scalarSiblings = null;
+        foreach (var entry in allOf)
+        {
+            if (entry.IsNullOnly())
+                continue;
+            if (entry.IsReferencedSchema())
+            {
+                if (candidate is not null)
+                    return null;
+                candidate = entry;
+                continue;
+            }
+            if (!IsConstraintFreeSchema(entry))
+                return null;
+            if (entry.Type is null)
+                continue; // annotation-only sibling (e.g. description/title)
+            if ((entry.Type & ~JsonSchemaType.Null) is not JsonSchemaType.String)
+                return null;
+            scalarSiblings ??= [];
+            scalarSiblings.Add(entry);
+        }
+        if (candidate is null)
+            return null;
+        if (scalarSiblings is null)
+            return candidate;
+        return candidate.IsEnum() || candidate.IsComposedEnum() ? candidate : null;
     }
     private CodeTypeBase CreateCollectionModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, CodeNamespace codeNamespace, string suffixForInlineSchema, IOpenApiResponse? response, string typeNameForInlineSchema, bool isRequestBody)
     {
