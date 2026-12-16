@@ -18,7 +18,7 @@ flit==4.2.0
 
 flit-core==4.2.0 ; python_version >= '3.6'
 
-idna==3.20
+idna==3.21
 
 importlib-metadata==6.8.0 ; python_version >= '3.7'
 
