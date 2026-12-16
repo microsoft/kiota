@@ -8,7 +8,7 @@ import { searchSteps } from "../../modules/steps/searchSteps";
 import { OpenApiTreeProvider } from "../../providers/openApiTreeProvider";
 import { getExtensionSettings } from "../../types/extensionSettings";
 import { updateTreeViewIcons } from "../../util";
-import { IntegrationParams, validateDeepLinkQueryParams } from "../../utilities/deep-linking";
+import { getDeepLinkTelemetryProperties, IntegrationParams, validateDeepLinkQueryParams } from "../../utilities/deep-linking";
 import { openTreeViewWithProgress } from "../../utilities/progress";
 import { Command } from "../Command";
 
@@ -31,10 +31,8 @@ export class SearchOrOpenApiDescriptionCommand extends Command {
       let [params, errorsArray] = validateDeepLinkQueryParams(searchParams);
       setDeepLinkParams(params);
       const reporter = new TelemetryReporter(this.context.extension.packageJSON.telemetryInstrumentationKey);
-      reporter.sendTelemetryEvent("DeepLinked searchOrOpenApiDescription", {
-        "searchParameters": JSON.stringify(searchParams),
-        "validationErrors": errorsArray.join(", ")
-      });
+      reporter.sendTelemetryEvent("DeepLinked searchOrOpenApiDescription",
+        getDeepLinkTelemetryProperties(searchParams, errorsArray.length > 0));
     }
 
     // proceed to enable loading of openapi description
