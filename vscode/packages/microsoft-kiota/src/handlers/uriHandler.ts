@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { treeViewId } from '../constants';
 import { OpenApiTreeProvider } from "../providers/openApiTreeProvider";
 import { updateTreeViewIcons } from '../util';
-import { validateDeepLinkQueryParams } from '../utilities/deep-linking';
+import { getDeepLinkTelemetryProperties, validateDeepLinkQueryParams } from '../utilities/deep-linking';
 import { openTreeViewWithProgress } from '../utilities/progress';
 import { getDeepLinkParams, setDeepLinkParams } from './deepLinkParamsHandler';
 
@@ -21,10 +21,8 @@ export class UriHandler {
       setDeepLinkParams(params);
 
       const reporter = new TelemetryReporter(this.context.extension.packageJSON.telemetryInstrumentationKey);
-      reporter.sendTelemetryEvent("DeepLink.OpenDescription initialization status", {
-        "queryParameters": JSON.stringify(queryParameters),
-        "validationErrors": errorsArray.join(", ")
-      });
+      reporter.sendTelemetryEvent("DeepLink.OpenDescription initialization status",
+        getDeepLinkTelemetryProperties(queryParameters, errorsArray.length > 0));
 
       let deepLinkParams = getDeepLinkParams();
       if (deepLinkParams.descriptionurl) {
