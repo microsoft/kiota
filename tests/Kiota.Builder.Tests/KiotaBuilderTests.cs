@@ -982,10 +982,26 @@ components:
             };
             var builder = new KiotaBuilder(new Mock<ILogger<KiotaBuilder>>().Object, configuration, _httpClient);
             await builder.GenerateClientAsync(cancellationToken);
-            var model = await File.ReadAllTextAsync(Path.Combine(configuration.OutputPath, "models", "envelope.go"), cancellationToken);
-            Assert.Contains("SetIncluded(value []Envelope_Envelope_includedable)", model);
+            var model = (await File.ReadAllTextAsync(Path.Combine(configuration.OutputPath, "models", "envelope.go"), cancellationToken)).ReplaceLineEndings("\n");
+            Assert.Contains("func (m *Envelope) GetIncluded() []Envelope_Envelope_includedable {", model);
+            const string setter = "func (m *Envelope) SetIncluded(value []Envelope_Envelope_includedable) {";
+            const string backingStoreWrite = "m.GetBackingStore().Set(\"included\", value)";
+            if (usesBackingStore)
+            {
+                Assert.Contains(setter + "\n\terr := " + backingStoreWrite, model);
+            }
+            else
+            {
+                Assert.Contains(setter + "\n\tm.included = value", model);
+                Assert.DoesNotContain(backingStoreWrite, model);
+            }
+
+            Assert.Contains("res[\"included\"] = func(", model);
+            Assert.Contains("n.GetCollectionOfObjectValues(CreateEnvelope_Envelope_includedFromDiscriminatorValue)", model);
             Assert.Contains("res := make([]Envelope_Envelope_includedable, len(val))", model);
             Assert.Contains("res[i] = v.(Envelope_Envelope_includedable)", model);
+            Assert.Contains("m.SetIncluded(res)", model);
+            Assert.Contains("writer.WriteCollectionOfObjectValues(\"included\", cast)", model);
             Assert.DoesNotContain("Parsable(&temp)", model);
             Assert.Contains("SetSize(value Envelope_Envelope_sizeable)", model);
             Assert.DoesNotContain("m.SetSize(&sizeValue)", model);
