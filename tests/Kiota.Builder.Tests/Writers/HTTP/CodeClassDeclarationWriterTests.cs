@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
@@ -91,6 +92,12 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
             Name = "PostParameter",
         };
 
+        var author = new CodeClass { Name = "Author" };
+        author.AddProperty(new CodeProperty { Name = "name", Type = new CodeType { Name = "string", IsExternal = true } });
+        var basePost = new CodeClass { Name = "BasePost" };
+        basePost.AddProperty(new CodeProperty { Name = "author", Type = new CodeType { TypeDefinition = author } });
+        typeDefinition.StartBlock.Inherits = new CodeType { TypeDefinition = basePost };
+
         var properties = new List<CodeProperty>
         {
             new() {
@@ -163,6 +170,11 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("\"id\": 0", result);
         Assert.Contains("\"title\": \"string\"", result);
         Assert.Contains("\"userId\": 0", result);
+
+        // Parse the entire body to catch missing or trailing commas across inherited and nested properties.
+        var body = result.Split("Content-Type: application/json")[1].Split("###")[0];
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("string", json.RootElement.GetProperty("author").GetProperty("name").GetString());
     }
 
     [Fact]
