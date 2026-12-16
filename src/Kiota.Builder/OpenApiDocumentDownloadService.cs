@@ -145,9 +145,8 @@ internal partial class OpenApiDocumentDownloadService
             LoadExternalRefs = true,
             LeaveStreamOpen = true,
         };
-        using var externalReferencesClient = config.AllowedExternalOrigins.Contains("*") ? null : CreateExternalReferencesClient(config);
-        if (externalReferencesClient is not null)
-            settings.CustomExternalLoader = new AllowedExternalOriginsStreamLoader(externalReferencesClient, config.AllowedExternalOrigins);
+        using var externalReferencesClient = CreateExternalReferencesClient(config);
+        settings.CustomExternalLoader = new AllowedExternalOriginsStreamLoader(externalReferencesClient, config.AllowedExternalOrigins);
 
         // Add all extensions for generation
         settings.AddGenerationExtensions();
