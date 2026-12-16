@@ -13,6 +13,7 @@ using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
 using Kiota.Builder.Lock;
 using Kiota.Builder.Manifest;
+using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Kiota.Abstractions.Extensions;
 using Microsoft.OpenApi.ApiManifest;
@@ -104,6 +105,20 @@ public partial class WorkspaceManagementService
         else
             await lockManagementService.BackupLockFileAsync(outputPath, cancellationToken).ConfigureAwait(false);
     }
+    public static bool DeleteBackups(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return DeleteBackups(Path.GetTempPath(), cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Could not clear the temporary configuration backups: {ex.Message}", ex);
+        }
+    }
+    internal static bool DeleteBackups(string temporaryDirectory, CancellationToken cancellationToken = default) =>
+        TokenCacheSecurity.DeleteTemporaryDirectory(temporaryDirectory, "backup", cancellationToken);
+
     private static readonly KiotaLockComparer lockComparer = new();
     private static readonly ApiClientConfigurationComparer clientConfigurationComparer = new();
     private static readonly ApiPluginConfigurationComparer pluginConfigurationComparer = new();

@@ -1,6 +1,5 @@
 ﻿using System.CommandLine;
 using System.Diagnostics;
-using System.Text.Json;
 using kiota.Extension;
 using kiota.Telemetry;
 using Kiota.Builder;
@@ -104,12 +103,12 @@ internal class EditHandler : BaseKiotaCommandHandler
         if (pluginAuthType.HasValue && !string.IsNullOrWhiteSpace(pluginAuthRefId0))
             Configuration.Generation.PluginAuthInformation = PluginAuthConfiguration.FromParameters(pluginAuthType, pluginAuthRefId);
 
-        var (loggerFactory, logger) = GetLoggerAndFactory<KiotaBuilder>(parseResult, Configuration.Generation.OutputPath);
+        var (loggerFactory, logger) = GetLoggerAndFactory<KiotaBuilder>(parseResult, $"./{DescriptionStorageService.KiotaDirectorySegment}");
         using (loggerFactory)
         {
             await CheckForNewVersionAsync(logger, cancellationToken).ConfigureAwait(false);
             logger.AppendInternalTracing();
-            logger.LogTrace("configuration: {configuration}", JsonSerializer.Serialize(Configuration, KiotaConfigurationJsonContext.Default.KiotaConfiguration));
+            LogConfiguration(logger, Configuration.Generation);
 
             try
             {
@@ -173,7 +172,7 @@ internal class EditHandler : BaseKiotaCommandHandler
             catch (Exception ex)
             {
                 invokeActivity?.SetStatus(ActivityStatusCode.Error);
-                invokeActivity?.AddException(ex);
+                RecordException(invokeActivity, ex);
 #if DEBUG
                 logger.LogCritical(ex, "error editing the plugin: {exceptionMessage}", ex.Message);
                 throw; // so debug tools go straight to the source of the exception when attached

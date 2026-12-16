@@ -1,10 +1,12 @@
 ﻿using System.CommandLine;
 using System.CommandLine.Invocation;
+using System.Diagnostics;
 using kiota.Authentication.GitHub.DeviceCode;
 using Kiota.Builder;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
 using Kiota.Builder.Logging;
+using Kiota.Builder.SearchProviders;
 using Kiota.Builder.SearchProviders.GitHub.Authentication;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,7 +71,7 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
         return configObject;
     });
 
-    protected HttpClient GetHttpClient()
+    protected virtual HttpClient GetHttpClient()
     {
         var httpClientHandler = new HttpClientHandler();
         if (Configuration.Generation.DisableSSLValidation)
@@ -122,6 +124,11 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
         };
         return new KiotaSearcher(logger, Configuration.Search, httpClient, provider, callback);
     }
+    protected virtual async Task<IDictionary<string, SearchResult>> SearchAsync(string searchTerm, string version, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    {
+        var searcher = await GetKiotaSearcherAsync(loggerFactory, cancellationToken).ConfigureAwait(false);
+        return await searcher.SearchAsync(searchTerm, version, cancellationToken).ConfigureAwait(false);
+    }
     protected async Task CheckForNewVersionAsync(ILogger logger, CancellationToken cancellationToken)
     {
         if (Configuration.Update.Disabled)
@@ -136,6 +143,22 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
     }
     public override abstract Task<int> InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken = default);
     private readonly List<IDisposable> disposables = [];
+    protected bool IsWorkspaceOutputPathValid(GenerationConfiguration generationConfiguration)
+    {
+        ArgumentNullException.ThrowIfNull(generationConfiguration);
+        if (generationConfiguration.NoWorkspace)
+            return true;
+        try
+        {
+            KiotaBuilder.ValidateWorkspaceOutputPath(GetAbsolutePath(generationConfiguration.OutputPath), Directory.GetCurrentDirectory());
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            DisplayError(ex.Message);
+            return false;
+        }
+    }
     protected (ILoggerFactory, ILogger<T>) GetLoggerAndFactory<T>(ParseResult parseResult, string logFileRootPath = "")
     {
         LogLevel logLevel = parseResult.GetValue(LogLevelOption);
@@ -154,6 +177,18 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
         });
         var logger = loggerFactory.CreateLogger<T>();
         return (loggerFactory, logger);
+    }
+    internal static void LogConfiguration(ILogger logger, GenerationConfiguration configuration)
+    {
+        logger.LogTrace("configuration: language={Language}, cleanOutput={CleanOutput}, clearCache={ClearCache}, noWorkspace={NoWorkspace}",
+            configuration.Language, configuration.CleanOutput, configuration.ClearCache, configuration.NoWorkspace);
+    }
+    internal static void RecordException(Activity? activity, Exception exception)
+    {
+        activity?.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection
+        {
+            { "exception.type", exception.GetType().FullName },
+        }));
     }
     protected static string GetAbsolutePath(string source)
     {
@@ -258,7 +293,7 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
     {
         var example = path switch
         {
-            _ when !string.IsNullOrEmpty(path) => $"Example: kiota show -d \"{path}\"",
+            _ when !string.IsNullOrEmpty(path) => $"Example: kiota show -d \"{DiagnosticFormatter.FormatLocation(path)}\"",
             _ when string.IsNullOrEmpty(version) => $"Example: kiota show -k {searchTerm}",
             _ => $"Example: kiota show -k {searchTerm} -v {version}",
         };
@@ -270,8 +305,8 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
         {
             var example = path switch
             {
-                _ when !string.IsNullOrEmpty(path) => $"Example: kiota show -d \"{path}\" --include-path \"**/foo\"",
-                _ when !string.IsNullOrEmpty(manifest) => $"Example: kiota show -m \"{manifest}\" --include-path \"**/foo\"",
+                _ when !string.IsNullOrEmpty(path) => $"Example: kiota show -d \"{DiagnosticFormatter.FormatLocation(path)}\" --include-path \"**/foo\"",
+                _ when !string.IsNullOrEmpty(manifest) => $"Example: kiota show -m \"{DiagnosticFormatter.FormatLocation(manifest)}\" --include-path \"**/foo\"",
                 _ when string.IsNullOrEmpty(version) => $"Example: kiota show -k {searchTerm} --include-path \"**/foo\"",
                 _ => $"Example: kiota show -k {searchTerm} -v {version} --include-path \"**/foo\"",
             };
@@ -317,12 +352,12 @@ internal abstract class BaseKiotaCommandHandler : AsynchronousCommandLineAction,
     }
     private static string GetSourceArg(string path, string manifest)
     {
-        return string.IsNullOrEmpty(manifest) ? $"-d \"{path}\"" : $"-a \"{manifest}\"";
+        return string.IsNullOrEmpty(manifest) ? $"-d \"{DiagnosticFormatter.FormatLocation(path)}\"" : $"-a \"{DiagnosticFormatter.FormatLocation(manifest)}\"";
     }
     protected void DisplayUrlInformation(string? apiRootUrl, bool isPlugin = false)
     {
         if (!string.IsNullOrEmpty(apiRootUrl) && !isPlugin)
-            DisplayInfo($"Client base url set to {apiRootUrl}");
+            DisplayInfo($"Client base url set to {DiagnosticFormatter.FormatLocation(apiRootUrl)}");
     }
     protected void DisplayGenerateCommandHint()
     {

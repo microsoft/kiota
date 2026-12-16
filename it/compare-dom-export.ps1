@@ -115,7 +115,7 @@ elseif ($descriptionUrl.StartsWith("http")) {
     Invoke-WebRequest -Uri $descriptionUrl -OutFile $targetOpenapiPath
 }
 else {
-    $downloadProcess = Start-Process "$kiotaExec" -ArgumentList "download ${descriptionUrl} --clean-output --output `"$targetOpenapiPath`"" -Wait -NoNewWindow -PassThru
+    $downloadProcess = Start-Process "$kiotaExec" -ArgumentList "download ${descriptionUrl} --yes --clean-output --output `"$targetOpenapiPath`"" -Wait -NoNewWindow -PassThru
     if ($downloadProcess.ExitCode -ne 0) {
         Write-Error "Failed to download the openapi description"
         exit 1
