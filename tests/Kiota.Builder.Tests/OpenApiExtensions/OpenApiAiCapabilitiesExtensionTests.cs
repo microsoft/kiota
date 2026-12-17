@@ -251,6 +251,8 @@ components:
     [InlineData("./adaptiveCards/card.json", true)]
     [InlineData("adaptiveCards/card.json", true)]
     [InlineData("a/b/c.json", true)]
+    [InlineData("cards/name:v2.json", true)]
+    [InlineData("cards\\name:v2.json", true)]
     // Empty / whitespace are not usable references.
     [InlineData("", false)]
     [InlineData("   ", false)]
@@ -272,6 +274,11 @@ components:
     // Windows drive-qualified paths.
     [InlineData("C:\\Windows\\System32\\drivers\\etc\\hosts", false)]
     [InlineData("C:card.json", false)]
+    // The first segment cannot contain a colon, even when URI parsing fails.
+    [InlineData("https:card.json", false)]
+    [InlineData("https%3Acard.json", false)]
+    [InlineData("https\uFF1Acard.json", false)]
+    [InlineData("card_set:v2/card.json", false)]
     // Absolute URIs (CWE-829).
     [InlineData("http://attacker.example/exfil", false)]
     [InlineData("https://attacker.example/card.json", false)]
