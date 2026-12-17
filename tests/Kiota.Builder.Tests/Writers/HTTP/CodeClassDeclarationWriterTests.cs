@@ -6,6 +6,7 @@ using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Refiners;
 using Kiota.Builder.Writers;
+using Kiota.Builder.Writers.Http;
 using Xunit;
 
 namespace Kiota.Builder.Tests.Writers.Http;
@@ -29,6 +30,51 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
     {
         tw?.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    [Theory]
+    [InlineData("\r", "%0D")]
+    [InlineData("\n", "%0A")]
+    [InlineData("\r\n", "%0D%0A")]
+    [InlineData("\f", "%0C")]
+    [InlineData("\u0085", "%C2%85")]
+    [InlineData("\u2028", "%E2%80%A8")]
+    [InlineData("\u2029", "%E2%80%A9")]
+    public void EncodesLineEndingsInRequestUrls(string lineEnding, string encoded)
+    {
+        AssertRequestLine($"/alpha{lineEnding}beta", $"/alpha{encoded}beta");
+        AssertRequestLine($"/posts?q=alpha{lineEnding}beta", $"/posts?q=alpha{encoded}beta");
+    }
+
+    [Fact]
+    public void PreservesRequestUrlEncodingAndPlaceholders()
+    {
+        // Uri.ToString() renders %20 as a space before the request line is written.
+        AssertRequestLine("/posts/{id}?q=a%2Fb%20c%0D%0A{&filter}", "/posts/{{id}}?q=a%2Fb c%0D%0A&filter={{filter}}");
+    }
+
+    [Fact]
+    public void EncodesLiteralNextLineWithoutReencodingUrlEscapes()
+    {
+        Assert.Equal("alpha%C2%85beta%20%2F%0D%0A", CodeClassDeclarationWriter.EncodeUrlLineEndings("alpha\u0085beta%20%2F%0D%0A"));
+    }
+
+    private void AssertRequestLine(string template, string expected)
+    {
+        var builder = new CodeClass { Name = "Posts", Kind = CodeClassKind.RequestBuilder };
+        builder.AddProperty(
+            new CodeProperty { Name = "urlTemplate", Kind = CodePropertyKind.UrlTemplate, DefaultValue = $"\"{{+baseurl}}{template}\"", Type = new CodeType { Name = "string" } },
+            new CodeProperty { Name = "baseUrl", Kind = CodePropertyKind.Custom, DefaultValue = "https://example.com", Type = new CodeType { Name = "string" } },
+            new CodeProperty { Name = "id", Kind = CodePropertyKind.PathParameters, Type = new CodeType { Name = "string" } });
+        var query = new CodeClass { Name = "PostsGetQueryParameters", Kind = CodeClassKind.QueryParameters };
+        query.AddProperty(new CodeProperty { Name = "filter", Kind = CodePropertyKind.QueryParameter, Type = new CodeType { Name = "string" } });
+        builder.AddInnerClass(query);
+        builder.AddMethod(new CodeMethod { Name = "get", Kind = CodeMethodKind.RequestExecutor, ReturnType = new CodeType { Name = "void" } });
+
+        tw.GetStringBuilder().Clear();
+        writer.Write(builder.StartBlock);
+        var line = Assert.Single(tw.ToString().ReplaceLineEndings("\n").Split('\n'), l => l.StartsWith("GET ", StringComparison.Ordinal));
+        Assert.Equal("GET {{hostAddress}}" + expected + " HTTP/1.1", line);
     }
 
     [Fact]
