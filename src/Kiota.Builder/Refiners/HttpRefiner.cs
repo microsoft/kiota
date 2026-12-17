@@ -101,8 +101,7 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
         while (parent is not null)
         {
             var codeIndexer = parent.GetChildElements(false)
-                .OfType<CodeClass>()
-                .FirstOrDefault()?
+                .FirstOrDefault(IsRequestBuilderClass)?
                 .GetChildElements(false)
                 .OfType<CodeMethod>()
                 .FirstOrDefault(static x => x.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility));

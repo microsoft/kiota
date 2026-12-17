@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- HTTP: Preserve item path parameters when an inline response model shares the parent namespace with the request builder.
+
 ## [1.40.0] - 2026-12-16
 
 ### Added

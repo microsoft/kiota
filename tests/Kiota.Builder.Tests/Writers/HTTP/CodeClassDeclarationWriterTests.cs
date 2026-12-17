@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
@@ -308,5 +309,53 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
 
         Assert.Contains("# GET methodinjected", result);
         Assert.DoesNotContain($"{Environment.NewLine}injected", result);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task WritesItemPathParameterRegardlessOfParentClassOrder(int builderIndex)
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var item = new CodeClass { Name = "WidgetItemRequestBuilder", Kind = CodeClassKind.RequestBuilder };
+        widgets.EnsureItemNamespace().AddClass(item);
+        item.AddProperty(new CodeProperty
+        {
+            Name = "urlTemplate",
+            Kind = CodePropertyKind.UrlTemplate,
+            DefaultValue = "\"{+baseurl}/widgets/{widgetId}\"",
+            Type = new CodeType { Name = "string", IsExternal = true }
+        });
+        item.AddMethod(new CodeMethod
+        {
+            Name = "get",
+            Kind = CodeMethodKind.RequestExecutor,
+            ReturnType = new CodeType { Name = "void" }
+        });
+
+        // Choose the builder by enumeration order because namespace members have no guaranteed insertion order.
+        widgets.AddClass(
+            new CodeClass { Name = "WidgetList", Kind = CodeClassKind.Model },
+            new CodeClass { Name = "WidgetCollection", Kind = CodeClassKind.Model });
+        var builder = widgets.Classes.ElementAt(builderIndex);
+        builder.Kind = CodeClassKind.RequestBuilder;
+        builder.AddIndexer(new CodeIndexer
+        {
+            Name = "item",
+            IndexParameter = new CodeParameter
+            {
+                Name = "widgetId",
+                SerializationName = "widgetId",
+                Type = new CodeType { Name = "string", IsExternal = true }
+            },
+            ReturnType = new CodeType { TypeDefinition = item }
+        });
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        var result = tw.ToString();
+        Assert.Contains("@widgetId =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{widgetId}} HTTP/1.1", result);
     }
 }
