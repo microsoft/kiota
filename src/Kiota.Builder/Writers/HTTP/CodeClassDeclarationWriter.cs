@@ -324,14 +324,16 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             }
         }
 
-        var properties = requestBodyClass.Properties
+        // Inherited properties share the same JSON object, with derived properties written first.
+        var properties = requestBodyClass.GetInheritanceTree().Reverse()
+            .SelectMany(static model => model.Properties)
             .Where(static prop => prop.IsOfKind(CodePropertyKind.Custom))
             .ToArray();
 
-        foreach (var prop in properties)
+        for (var i = 0; i < properties.Length; i++)
         {
-            // Add a trailing comma if there are more properties to be written
-            var separator = ",";
+            var prop = properties[i];
+            var separator = i < properties.Length - 1 ? "," : string.Empty;
             var propName = $"\"{prop.Name}\"";
             writer.Write($"{propName}: ");
 
@@ -351,12 +353,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 
         // Remove the current class from the set of processed classes after processing
         processedClasses.Remove(requestBodyClass);
-
-        // If the class extends another class, write properties of the base class
-        if (requestBodyClass.StartBlock.Inherits?.TypeDefinition is CodeClass baseClass)
-        {
-            WriteProperties(baseClass, writer, processedClasses, depth + 1);
-        }
     }
 
     private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters, string? baseUrl)
