@@ -97,42 +97,58 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
 
     private static void AddPathParameters(CodeElement element)
     {
-        if (element is CodeClass { Kind: CodeClassKind.RequestBuilder } codeClass)
+        if (element is CodeClass { Kind: CodeClassKind.RequestBuilder } codeClass &&
+            codeClass.GetPropertyOfKind(CodePropertyKind.UrlTemplate) is { } template)
         {
+            // A query parameter can have the same name as an indexer on a sibling route.
+            var path = template.DefaultValue.Split('?', 2)[0].Replace("{+baseurl}", string.Empty, StringComparison.Ordinal);
+            var addedKeys = new HashSet<string>(StringComparer.Ordinal);
             for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
                  current.Parent is CodeNamespace parent;
                  current = parent)
             {
-                // Only an item segment consumes the indexer of its parent collection.
                 if (!current.IsItemNamespace) continue;
 
-                var codeIndexer = parent.Classes
+                var parameters = parent.Classes
                     .Where(IsRequestBuilderClass)
                     .SelectMany(static builder => builder.UnorderedMethods)
-                    .FirstOrDefault(static method => method.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility));
-                if (codeIndexer is null) continue;
-
-                var customProperties = codeIndexer.Parameters
-                    .Where(static x => x.IsOfKind(CodeParameterKind.Custom))
-                    .Select(static x => new CodeProperty
-                    {
-                        Name = x.Name,
-                        Kind = CodePropertyKind.PathParameters,
-                        Type = (CodeTypeBase)x.Type.Clone(),
-                        Access = AccessModifier.Public,
-                        DefaultValue = x.DefaultValue,
-                        SerializationName = x.SerializationName,
-                        Documentation = x.Documentation
-                    })
-                    .ToArray();
-
-                if (customProperties.Length > 0)
+                    .Where(static method => method.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility))
+                    .SelectMany(static method => method.Parameters)
+                    .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Custom));
+                foreach (var parameter in parameters)
                 {
-                    codeClass.AddProperty(customProperties);
+                    var key = parameter.WireName;
+                    if (!path.Contains($"{{{key}}}", StringComparison.Ordinal) &&
+                        !path.Contains($"{{+{key}}}", StringComparison.Ordinal)) continue;
+                    if (!addedKeys.Add(key)) continue;
+
+                    codeClass.AddProperty(new CodeProperty
+                    {
+                        Name = GetPathParameterName(codeClass, parameter.Name),
+                        Kind = CodePropertyKind.PathParameters,
+                        Type = (CodeTypeBase)parameter.Type.Clone(),
+                        Access = AccessModifier.Public,
+                        DefaultValue = parameter.DefaultValue,
+                        SerializationName = key,
+                        Documentation = parameter.Documentation
+                    });
                 }
             }
         }
         CrawlTree(element, AddPathParameters);
+    }
+
+    private static string GetPathParameterName(CodeClass builder, string name)
+    {
+        var candidate = name;
+        var suffix = 1;
+        while (builder.ContainsMember(candidate) ||
+               builder.InnerClasses.Any(c => c.IsOfKind(CodeClassKind.QueryParameters) && c.ContainsMember(candidate)))
+        {
+            candidate = suffix == 1 ? $"{name}Path" : $"{name}Path{suffix}";
+            suffix++;
+        }
+        return candidate;
     }
 
     private static bool IsRequestBuilderClass(CodeElement element)

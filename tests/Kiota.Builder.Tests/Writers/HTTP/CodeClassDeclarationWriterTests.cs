@@ -375,6 +375,48 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("GET {{hostAddress}}/widgets/{{widgetId}}/parts/status HTTP/1.1", result);
     }
 
+    [Fact]
+    public async Task MatchesEachIndexerToThePathWhenBuildersShareANamespace()
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var items = widgets.EnsureItemNamespace();
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var aliases = AddGetBuilder(widgets, "AliasesRequestBuilder", "/widgets/-");
+        var widget = AddGetBuilder(items, "WidgetItemRequestBuilder", "/widgets/{widgetId}");
+        var alias = AddGetBuilder(items, "AliasItemRequestBuilder", "/widgets/-/{aliasId}");
+        var literal = AddGetBuilder(items, "LiteralRequestBuilder", "/widgets/_item?widgetId={widgetId}");
+        AddIndexer(collection, widget, "widgetId");
+        AddIndexer(aliases, alias, "aliasId");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("widgetId", Assert.Single(widget.Properties, p => p.IsOfKind(CodePropertyKind.PathParameters)).WireName);
+        Assert.Equal("aliasId", Assert.Single(alias.Properties, p => p.IsOfKind(CodePropertyKind.PathParameters)).WireName);
+        Assert.Null(literal.GetPropertyOfKind(CodePropertyKind.PathParameters));
+        writer.Write(widget.StartBlock);
+        writer.Write(alias.StartBlock);
+        var result = tw.ToString();
+        Assert.Contains("GET {{hostAddress}}/widgets/{{widgetId}} HTTP/1.1", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/-/{{aliasId}} HTTP/1.1", result);
+    }
+
+    [Fact]
+    public async Task PreservesTheTemplateKeyWhenAPathParameterConflictsWithAMethod()
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{get}");
+        AddIndexer(collection, item, "get");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        Assert.Equal("get", item.GetPropertyOfKind(CodePropertyKind.PathParameters).WireName);
+        var result = tw.ToString();
+        Assert.Contains("@getPath =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{getPath}} HTTP/1.1", result);
+    }
+
     private static CodeClass AddGetBuilder(CodeNamespace ns, string name, string path)
     {
         var builder = new CodeClass { Name = name, Kind = CodeClassKind.RequestBuilder };
