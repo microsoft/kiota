@@ -2,7 +2,7 @@
 
 ## Description
 
-`kiota plugin add` allows a developer to add a new plugin to the [`workspace.json`](workspace) file. If no `workspace.json` file is found, a new `workspace.json` file would be created in the `.kiota` directory under the current working directory. The command will add a new entry to the `plugins` section of the `workspace.json` file. Once this is done, a local copy of the OpenAPI document is generated and kept in the `.kiota/documents/{plugin-name}` folder. If a plugin or client with the same name already exists, the command will fail and display an actionable error message.
+`kiota plugin add` allows a developer to add a new plugin to the [`workspace.json`](../schemas/workspace.json) file. If no `workspace.json` file is found, a new `workspace.json` file would be created in the `.kiota` directory under the current working directory. The command will add a new entry to the `plugins` section of the `workspace.json` file. Once this is done, a local copy of the OpenAPI document is generated and kept in the `.kiota/documents/{plugin-name}` folder. If a plugin or client with the same name already exists, the command will fail and display an actionable error message.
 
 When executing, a new plugin entry will be added and will use the `--plugin-name` parameter as the key for the map. When loading the OpenAPI document, it will store the location of the description in the `descriptionLocation` property. If `--include-path` or `--exclude-path` are provided, they will be stored in the `includePatterns` and `excludePatterns` properties respectively.
 
@@ -14,7 +14,7 @@ Developers can generate `apiplugin`, `openai` and `apimanifest` type of plugins.
 > [!NOTE]
 > In one's solution, there might be two different [API Manifests][def]. The `apimanifest.json` in the `./kiota` folder represents a single artifact surface of all APIs in your solution and it will always be generated. The second one will only be generated when providing `kiota plugin add --type apimanifest` when generating a plugin and will be named `{plugin-name}-apimanifest.json` and saved in the chosen output directory.
 
-Once the [`workspace.json`](workspace) file is generated and the OpenAPI document file is saved locally, the generation will be executed and the plugin and the sliced OpenAPI document will become available.
+Once the [`workspace.json`](../schemas/workspace.json) file is generated and the OpenAPI document file is saved locally, the generation will be executed and the plugin and the sliced OpenAPI document will become available.
 
 ### Sliced OpenAPI document
 
@@ -47,7 +47,7 @@ Requiring fields default as the following:
 | functions[n].state.responding.instructions | Defaults to `x-ai-responding-instructions` from the OpenAPI document. If `x-ai-responding-instructions` is not available, the `functions[n].state.responding.instructions` will not be added in the plugin|
 |  |  |
 
-See [suno-with-extensions-apiplugins.json example](../examples/suno-with-extensions-apiplugins.json) for reference.
+See [suno-with-extensions-apiplugin.json example](../examples/suno-with-extensions-apiplugin.json) for reference.
 
 #### OpenAI Plugin
 
@@ -90,7 +90,7 @@ For `apimanifest`, the generated file will be named `{plugin-name}-apimanifest.j
 | `--authentication-ref-id \| --refid` | No | xxxxxxxx | The authentication reference id that will be used to connect to the API. Accepts a single string value.| Yes, without its value |
 | `--skip-generation \| --sg` | No | true | When specified, the generation would be skipped. Defaults to false. | Yes |
 | `--output \| -o` | No | ./generated/plugins/github | The output directory or file path for the generated output files. This is relative to the location of `workspace.json`. Defaults to `./output`. | Yes, without its value |
-| `--no-workspace \| --nw` | No | true | When specified, the [`workspace.json`](workspace) file experience and `.kiota` directory and associated files will not be created and only the generated output files will be created. Defaults to false. | Yes |
+| `--no-workspace \| --nw` | No | true | When specified, the [`workspace.json`](../schemas/workspace.json) file experience and `.kiota` directory and associated files will not be created and only the generated output files will be created. Defaults to false. | Yes |
 
 > [!NOTE]
 > It is not required to use the CLI to add new plugins. It is possible to add a new plugin by adding a new entry in the `plugins` section of the `workspace.json` file. See the [workspace.json schema](../schemas/workspace.json) for more information. Using `kiota plugin generate --plugin-name myPlugin` would be required to generate the plugins after manually adding them.
