@@ -45,7 +45,7 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
             );
             cancellationToken.ThrowIfCancellationRequested();
             SetBaseUrlForRequestBuilderMethods(generatedCode, GetBaseUrl(generatedCode));
-            AddPathParameters(generatedCode);
+            RefineHttpParameters(generatedCode);
             // Remove unused code from the DOM e.g Models, BarrelInitializers, e.t.c
             RemoveUnusedCodeElements(generatedCode);
         }, cancellationToken);
@@ -96,13 +96,21 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
         CrawlTree(element, RemoveUnusedCodeElements);
     }
 
-    private static void AddPathParameters(CodeElement element)
+    private static void RefineHttpParameters(CodeElement element)
     {
         if (element is CodeClass { Kind: CodeClassKind.RequestBuilder } codeClass &&
             codeClass.GetPropertyOfKind(CodePropertyKind.UrlTemplate) is { } template)
         {
-            // A query parameter can have the same name as an indexer on a sibling route.
-            var path = HttpConventionService.ReplaceBaseUrlPrefix(template.DefaultValue, string.Empty).Split('?', 2)[0];
+            foreach (var queryClass in codeClass.InnerClasses.Where(static c => c.IsOfKind(CodeClassKind.QueryParameters)))
+            {
+                foreach (var property in queryClass.Properties.Where(static p => HttpConventionService.IsEnvironmentVariable(p.Name)))
+                {
+                    property.SerializationName = property.WireName;
+                    queryClass.RenameChildElement(property.Name, GetVariableName(codeClass, property.Name, "Query"));
+                }
+            }
+
+            var (path, _) = HttpConventionService.SplitUrlTemplate(template.DefaultValue, string.Empty);
             var addedKeys = new HashSet<string>(StringComparer.Ordinal);
             for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
                  current.Parent is CodeNamespace parent;
@@ -125,7 +133,7 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
 
                     codeClass.AddProperty(new CodeProperty
                     {
-                        Name = GetPathParameterName(codeClass, parameter.Name),
+                        Name = GetVariableName(codeClass, parameter.Name, "Path"),
                         Kind = CodePropertyKind.PathParameters,
                         Type = (CodeTypeBase)parameter.Type.Clone(),
                         Access = AccessModifier.Public,
@@ -136,18 +144,18 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
                 }
             }
         }
-        CrawlTree(element, AddPathParameters);
+        CrawlTree(element, RefineHttpParameters);
     }
 
-    private static string GetPathParameterName(CodeClass builder, string name)
+    private static string GetVariableName(CodeClass builder, string name, string location)
     {
         var candidate = name;
         var suffix = 1;
-        while (candidate.Equals(HttpConventionService.HostAddressVariable, StringComparison.OrdinalIgnoreCase) ||
+        while (HttpConventionService.IsEnvironmentVariable(candidate) ||
                builder.ContainsMember(candidate) ||
                builder.InnerClasses.Any(c => c.IsOfKind(CodeClassKind.QueryParameters) && c.ContainsMember(candidate)))
         {
-            candidate = suffix == 1 ? $"{name}Path" : $"{name}Path{suffix}";
+            candidate = suffix == 1 ? $"{name}{location}" : $"{name}{location}{suffix}";
             suffix++;
         }
         return candidate;

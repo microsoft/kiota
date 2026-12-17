@@ -405,6 +405,8 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
     [InlineData("baseurl", "/widgets/{+baseurl}", "baseurlPath")]
     [InlineData("baseUrl", "/widgets/{+baseUrl}", "baseUrlPath")]
     [InlineData("hostAddress", "/widgets/{hostAddress}", "hostAddressPath")]
+    [InlineData("bearerAuth", "/widgets/{bearerAuth}", "bearerAuthPath")]
+    [InlineData("apiKeyAuth", "/widgets/{apiKeyAuth}", "apiKeyAuthPath")]
     public async Task PreservesTheTemplateKeyWhenAPathVariableNeedsRenaming(string key, string path, string variable)
     {
         var widgets = root.AddNamespace("Widgets");
@@ -425,6 +427,64 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         var result = tw.ToString();
         Assert.Contains($"@{variable} =", result);
         Assert.Contains($"GET {{{{hostAddress}}}}/widgets/{{{{{variable}}}}} HTTP/1.1", result);
+    }
+
+    [Theory]
+    [InlineData("?id={id}")]
+    [InlineData("{?id*}")]
+    public async Task BindsTheSameKeyIndependentlyInThePathAndQuery(string query)
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{id}" + query);
+        AddIndexer(collection, item, "id");
+        AddQueryParameter(item, "id");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        var result = tw.ToString();
+        Assert.Contains("@idPath =", result);
+        Assert.Contains("@id =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{idPath}}?id={{id}} HTTP/1.1", result);
+    }
+
+    [Fact]
+    public async Task KeepsAuthorizationSeparateFromPathAndQueryVariables()
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{bearerAuth}{?bearerAuth}");
+        AddIndexer(collection, item, "bearerAuth");
+        AddQueryParameter(item, "bearerAuth");
+        item.AddProperty(new CodeProperty
+        {
+            Name = "headers",
+            Kind = CodePropertyKind.Headers,
+            Type = new CodeType { Name = "Http", IsExternal = true }
+        });
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        var result = tw.ToString();
+        Assert.Contains("Authorization: {{bearerAuth}}", result);
+        Assert.DoesNotContain("@bearerAuth =", result);
+        Assert.Contains("@bearerAuthPath =", result);
+        Assert.Contains("@bearerAuthQuery =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{bearerAuthPath}}?bearerAuth={{bearerAuthQuery}} HTTP/1.1", result);
+    }
+
+    private static void AddQueryParameter(CodeClass builder, string name)
+    {
+        var query = new CodeClass { Name = builder.Name + "GetQueryParameters", Kind = CodeClassKind.QueryParameters };
+        query.AddProperty(new CodeProperty
+        {
+            Name = name,
+            Kind = CodePropertyKind.QueryParameter,
+            Type = new CodeType { Name = "string", IsExternal = true }
+        });
+        builder.AddInnerClass(query);
     }
 
     private static CodeClass AddGetBuilder(CodeNamespace ns, string name, string path)

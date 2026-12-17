@@ -13,17 +13,15 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     {
         internal const string PathParameters = "pathParameters";
         internal const string BaseUrl = "baseUrl";
-        internal const string ApiKeyAuth = "apiKeyAuth";
-        internal const string BearerAuth = "bearerAuth";
         internal const string HttpVersion = "HTTP/1.1";
         internal const string LocalHostUrl = "http://localhost/";
 
         internal static Dictionary<string, string> SchemeTypeMapping = new()
         {
-            { SecuritySchemeType.ApiKey.ToString().ToLowerInvariant(), ApiKeyAuth },
-            { SecuritySchemeType.Http.ToString().ToLowerInvariant(), BearerAuth },
-            { SecuritySchemeType.OAuth2.ToString().ToLowerInvariant(), BearerAuth },
-            { SecuritySchemeType.OpenIdConnect.ToString().ToLowerInvariant(), BearerAuth }
+            { SecuritySchemeType.ApiKey.ToString().ToLowerInvariant(), HttpConventionService.ApiKeyAuthVariable },
+            { SecuritySchemeType.Http.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable },
+            { SecuritySchemeType.OAuth2.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable },
+            { SecuritySchemeType.OpenIdConnect.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable }
         };
     }
 
@@ -362,17 +360,17 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         // Use the provided baseUrl or default to "http://localhost/"
         baseUrl ??= Constants.LocalHostUrl;
 
-        urlTemplateString = HttpConventionService.ReplaceBaseUrlPrefix(urlTemplateString, baseUrl);
-
-        // Expand the remaining variables directly. RequestInformation treats any {+baseurl}
-        // expression, even one in the path, as a reference to the server.
-        var variables = pathParameters.Concat(queryParameters).ToDictionary(
-            static item => item.WireName,
-            static item => (object)$"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}",
-            StringComparer.Ordinal);
-        var url = new Uri(Std.UriTemplate.Expand(urlTemplateString, variables)).ToString();
+        var (path, query) = HttpConventionService.SplitUrlTemplate(urlTemplateString, baseUrl);
+        // OpenAPI allows a path parameter and a query parameter to share a wire name.
+        var url = new Uri(Expand(path, pathParameters) + Expand(query, queryParameters)).ToString();
         return url.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
             ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(baseUrl.Length))
             : url;
+
+        static string Expand(string template, CodeProperty[] parameters) =>
+            string.IsNullOrEmpty(template) ? string.Empty : Std.UriTemplate.Expand(template, parameters.ToDictionary(
+                static item => item.WireName,
+                static item => (object)$"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}",
+                StringComparer.Ordinal));
     }
 }

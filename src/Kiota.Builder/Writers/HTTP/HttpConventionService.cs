@@ -8,15 +8,29 @@ namespace Kiota.Builder.Writers.Http;
 public class HttpConventionService : CommonLanguageConventionService
 {
     internal const string HostAddressVariable = "hostAddress";
+    internal const string BearerAuthVariable = "bearerAuth";
+    internal const string ApiKeyAuthVariable = "apiKeyAuth";
 
-    internal static string ReplaceBaseUrlPrefix(string urlTemplate, string replacement)
+    internal static bool IsEnvironmentVariable(string name) =>
+        name.Equals(HostAddressVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(BearerAuthVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(ApiKeyAuthVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("basicAuth", StringComparison.OrdinalIgnoreCase);
+
+    internal static (string Path, string Query) SplitUrlTemplate(string urlTemplate, string baseUrl)
     {
         const string prefix = "{+baseurl}";
         var template = urlTemplate.Trim('"');
+        // A query can start with a literal '?' or a URI template expression such as '{?id*}'.
+        var queryStart = template.IndexOf('?', StringComparison.Ordinal);
+        if (queryStart > 0 && template[queryStart - 1] == '{') queryStart--;
+        var path = queryStart < 0 ? template : template[..queryStart];
+        var query = queryStart < 0 ? string.Empty : template[queryStart..];
+
         // A later {+baseurl} can be a reserved expansion of an actual path parameter.
-        return template.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-            ? string.Concat(replacement, template.AsSpan(prefix.Length))
-            : template;
+        if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            path = string.Concat(baseUrl, path.AsSpan(prefix.Length));
+        return (path, query);
     }
 
     public HttpConventionService()
