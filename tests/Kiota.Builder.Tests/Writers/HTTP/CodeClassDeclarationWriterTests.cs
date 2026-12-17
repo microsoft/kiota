@@ -44,6 +44,8 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
     {
         AssertRequestLine($"/alpha{lineEnding}beta", $"/alpha{encoded}beta");
         AssertRequestLine($"/posts?q=alpha{lineEnding}beta", $"/posts?q=alpha{encoded}beta");
+        AssertRequestLine($"/posts?q=alpha{lineEnding}", $"/posts?q=alpha{encoded}");
+        AssertRequestLine($"/alpha{lineEnding}", $"/alpha{encoded}");
     }
 
     [Fact]
