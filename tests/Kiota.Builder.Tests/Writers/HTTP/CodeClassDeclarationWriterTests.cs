@@ -312,44 +312,21 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    public async Task WritesItemPathParameterRegardlessOfParentClassOrder(int builderIndex)
+    [InlineData(0, CodeClassKind.Model)]
+    [InlineData(1, CodeClassKind.Model)]
+    [InlineData(1, CodeClassKind.RequestBuilder)] // The builder for /widgets/ has no indexer.
+    public async Task WritesItemPathParameterRegardlessOfParentClassOrder(int builderIndex, CodeClassKind siblingKind)
     {
         var widgets = root.AddNamespace("Widgets");
-        var item = new CodeClass { Name = "WidgetItemRequestBuilder", Kind = CodeClassKind.RequestBuilder };
-        widgets.EnsureItemNamespace().AddClass(item);
-        item.AddProperty(new CodeProperty
-        {
-            Name = "urlTemplate",
-            Kind = CodePropertyKind.UrlTemplate,
-            DefaultValue = "\"{+baseurl}/widgets/{widgetId}\"",
-            Type = new CodeType { Name = "string", IsExternal = true }
-        });
-        item.AddMethod(new CodeMethod
-        {
-            Name = "get",
-            Kind = CodeMethodKind.RequestExecutor,
-            ReturnType = new CodeType { Name = "void" }
-        });
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{widgetId}");
 
         // Choose the builder by enumeration order because namespace members have no guaranteed insertion order.
         widgets.AddClass(
-            new CodeClass { Name = "WidgetList", Kind = CodeClassKind.Model },
-            new CodeClass { Name = "WidgetCollection", Kind = CodeClassKind.Model });
+            new CodeClass { Name = "WidgetList", Kind = siblingKind },
+            new CodeClass { Name = "WidgetCollection", Kind = siblingKind });
         var builder = widgets.Classes.ElementAt(builderIndex);
         builder.Kind = CodeClassKind.RequestBuilder;
-        builder.AddIndexer(new CodeIndexer
-        {
-            Name = "item",
-            IndexParameter = new CodeParameter
-            {
-                Name = "widgetId",
-                SerializationName = "widgetId",
-                Type = new CodeType { Name = "string", IsExternal = true }
-            },
-            ReturnType = new CodeType { TypeDefinition = item }
-        });
+        AddIndexer(builder, item, "widgetId");
 
         await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
         writer.Write(item.StartBlock);
@@ -357,5 +334,79 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         var result = tw.ToString();
         Assert.Contains("@widgetId =", result);
         Assert.Contains("GET {{hostAddress}}/widgets/{{widgetId}} HTTP/1.1", result);
+    }
+
+    [Fact]
+    public async Task DoesNotCopyItemParametersToResponseModels()
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var itemNamespace = widgets.EnsureItemNamespace();
+        var item = AddGetBuilder(itemNamespace, "WidgetItemRequestBuilder", "/widgets/{serialize}");
+        AddIndexer(collection, item, "serialize");
+        var response = new CodeClass { Name = "WidgetResponse", Kind = CodeClassKind.Model };
+        response.AddMethod(new CodeMethod { Name = "Serialize", Kind = CodeMethodKind.Serializer, ReturnType = new CodeType { Name = "void" } });
+        itemNamespace.AddClass(response);
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        Assert.Null(response.GetPropertyOfKind(CodePropertyKind.PathParameters));
+        Assert.Contains("GET {{hostAddress}}/widgets/{{serialize}} HTTP/1.1", tw.ToString());
+    }
+
+    [Fact]
+    public async Task StaticSiblingInheritsOnlyAncestorItemParameters()
+    {
+        var widgets = AddGetBuilder(root.AddNamespace("Widgets"), "WidgetsRequestBuilder", "/widgets");
+        var widget = AddGetBuilder(root.AddNamespace("Widgets.item"), "WidgetItemRequestBuilder", "/widgets/{widgetId}");
+        AddIndexer(widgets, widget, "widgetId");
+        var parts = AddGetBuilder(root.AddNamespace("Widgets.item.Parts"), "PartsRequestBuilder", "/widgets/{widgetId}/parts");
+        var part = AddGetBuilder(root.AddNamespace("Widgets.item.Parts.item"), "PartItemRequestBuilder", "/widgets/{widgetId}/parts/{partId}");
+        AddIndexer(parts, part, "partId");
+        var status = AddGetBuilder(root.AddNamespace("Widgets.item.Parts.Status"), "StatusRequestBuilder", "/widgets/{widgetId}/parts/status");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(status.StartBlock);
+
+        var result = tw.ToString();
+        Assert.Contains("@widgetId =", result);
+        Assert.DoesNotContain("@partId =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{widgetId}}/parts/status HTTP/1.1", result);
+    }
+
+    private static CodeClass AddGetBuilder(CodeNamespace ns, string name, string path)
+    {
+        var builder = new CodeClass { Name = name, Kind = CodeClassKind.RequestBuilder };
+        ns.AddClass(builder);
+        builder.AddProperty(new CodeProperty
+        {
+            Name = "urlTemplate",
+            Kind = CodePropertyKind.UrlTemplate,
+            DefaultValue = $"\"{{+baseurl}}{path}\"",
+            Type = new CodeType { Name = "string", IsExternal = true }
+        });
+        builder.AddMethod(new CodeMethod
+        {
+            Name = "get",
+            Kind = CodeMethodKind.RequestExecutor,
+            ReturnType = new CodeType { Name = "void" }
+        });
+        return builder;
+    }
+
+    private static void AddIndexer(CodeClass builder, CodeClass item, string parameterName)
+    {
+        builder.AddIndexer(new CodeIndexer
+        {
+            Name = "item",
+            IndexParameter = new CodeParameter
+            {
+                Name = parameterName,
+                SerializationName = parameterName,
+                Type = new CodeType { Name = "string", IsExternal = true }
+            },
+            ReturnType = new CodeType { TypeDefinition = item }
+        });
     }
 }

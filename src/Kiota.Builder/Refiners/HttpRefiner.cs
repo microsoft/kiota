@@ -95,27 +95,30 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
         CrawlTree(element, RemoveUnusedCodeElements);
     }
 
-    private void AddPathParameters(CodeElement element)
+    private static void AddPathParameters(CodeElement element)
     {
-        var parent = element.GetImmediateParentOfType<CodeNamespace>().Parent;
-        while (parent is not null)
+        if (element is CodeClass { Kind: CodeClassKind.RequestBuilder } codeClass)
         {
-            var codeIndexer = parent.GetChildElements(false)
-                .FirstOrDefault(IsRequestBuilderClass)?
-                .GetChildElements(false)
-                .OfType<CodeMethod>()
-                .FirstOrDefault(static x => x.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility));
-
-            if (codeIndexer is not null && element is CodeClass codeClass)
+            for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
+                 current.Parent is CodeNamespace parent;
+                 current = parent)
             {
-                // Retrieve all the parameters of kind CodeParameterKind.Custom
+                // Only an item segment consumes the indexer of its parent collection.
+                if (!current.IsItemNamespace) continue;
+
+                var codeIndexer = parent.Classes
+                    .Where(IsRequestBuilderClass)
+                    .SelectMany(static builder => builder.UnorderedMethods)
+                    .FirstOrDefault(static method => method.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility));
+                if (codeIndexer is null) continue;
+
                 var customProperties = codeIndexer.Parameters
                     .Where(static x => x.IsOfKind(CodeParameterKind.Custom))
-                    .Select(x => new CodeProperty
+                    .Select(static x => new CodeProperty
                     {
                         Name = x.Name,
                         Kind = CodePropertyKind.PathParameters,
-                        Type = x.Type,
+                        Type = (CodeTypeBase)x.Type.Clone(),
                         Access = AccessModifier.Public,
                         DefaultValue = x.DefaultValue,
                         SerializationName = x.SerializationName,
@@ -128,8 +131,6 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
                     codeClass.AddProperty(customProperties);
                 }
             }
-
-            parent = parent.Parent?.GetImmediateParentOfType<CodeNamespace>();
         }
         CrawlTree(element, AddPathParameters);
     }
