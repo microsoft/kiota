@@ -963,6 +963,14 @@ extends:
                   targetPath: "$(Pipeline.Workspace)/scripts"
             dependsOn:
               - github_release
+              - github_release_validation
+            condition: >-
+              and(not(canceled()),
+                or(
+                  and(eq(dependencies.github_release.result, 'Succeeded'), eq(dependencies.github_release_validation.result, 'Skipped')),
+                  and(eq(dependencies.github_release.result, 'SucceededWithIssues'), eq(dependencies.github_release_validation.result, 'Succeeded'))
+                )
+              )
             steps:
               - task: UseNode@1
                 inputs:
@@ -1069,31 +1077,10 @@ extends:
                     - pwsh: $(Pipeline.Workspace)/scripts/get-release-notes.ps1 -version Unreleased -createNotes -changelogPath "$(Pipeline.Workspace)/changelog/CHANGELOG.md"
                       condition: eq(variables['isPrerelease'], 'true')
                       displayName: "Get release notes from CHANGELOG.md"
-                    # Idempotency: if the pipeline is re-triggered for a tag whose GitHub
-                    # release already exists, skip creating it (create fails with a 422 on
-                    # an existing tag) and leave the existing release untouched so
-                    # downstream publish jobs can still run. The lookup is anonymous
-                    # because microsoft/kiota is a public repository.
-                    - pwsh: |
-                        $tag = if ($env:ISPRERELEASE -eq 'true') { "v$(artifactVersion)$(versionSuffix)" } else { "v$(artifactVersion)" }
-                        $uri = "https://api.github.com/repos/microsoft/kiota/releases/tags/$tag"
-                        try {
-                          Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = 'kiota-azdo-pipeline'; 'Accept' = 'application/vnd.github+json' } | Out-Null
-                          Write-Host "Release '$tag' already exists; skipping GitHub release creation (idempotent re-run)."
-                          Write-Host "##vso[task.setvariable variable=releaseExists]true"
-                        } catch {
-                          if ($_.Exception.Response.StatusCode.value__ -eq 404) {
-                            Write-Host "Release '$tag' does not exist; GitHub release will be created."
-                            Write-Host "##vso[task.setvariable variable=releaseExists]false"
-                          } else {
-                            throw
-                          }
-                        }
-                      displayName: "Check whether GitHub release already exists (idempotent)"
-                      env:
-                        ISPRERELEASE: $(isPrerelease)
+                    # Creation failures require manual verification before dependent publishers run.
                     - task: GitHubRelease@1
-                      condition: and(eq(variables['isPrerelease'], 'false'), ne(variables['releaseExists'], 'true'))
+                      condition: and(succeeded(), eq(variables['isPrerelease'], 'false'))
+                      continueOnError: true
                       inputs:
                         gitHubConnection: "microsoftkiotarelease"
                         tagSource: userSpecifiedTag
@@ -1109,7 +1096,8 @@ extends:
                           $(Pipeline.Workspace)/*.snupkg
                         addChangeLog: false
                     - task: GitHubRelease@1
-                      condition: and(eq(variables['isPrerelease'], 'true'), ne(variables['releaseExists'], 'true'))
+                      condition: and(succeeded(), eq(variables['isPrerelease'], 'true'))
+                      continueOnError: true
                       inputs:
                         gitHubConnection: "microsoftkiotarelease"
                         tagSource: userSpecifiedTag
@@ -1125,6 +1113,30 @@ extends:
                           $(Pipeline.Workspace)/*.snupkg
                         addChangeLog: false
                         isPreRelease: true
+
+          - job: github_release_validation
+            displayName: "Approve publishing after a GitHub release creation failure"
+            dependsOn:
+              - github_release
+            condition: and(not(canceled()), eq(dependencies.github_release.result, 'SucceededWithIssues'))
+            pool: server
+            timeoutInMinutes: 1445
+            steps:
+              - task: ManualValidation@1
+                timeoutInMinutes: 1440
+                inputs:
+                  notifyUsers: ""
+                  allowApproversToApproveTheirOwnRuns: true
+                  instructions: |
+                    GitHub release creation failed. Review the GitHubRelease task error before continuing.
+                    Resume only after verifying ALL of the following:
+                    - The intended release/tag from this run exists at https://github.com/microsoft/kiota/releases.
+                    - The tag resolves to this run's source commit: $(Build.SourceVersion) (source ref: $(Build.SourceBranch)).
+                    - Every expected release asset was uploaded completely and matches this run's pipeline artifacts.
+                    Reject if the release is missing, the commit or assets differ, uploads are incomplete, or the failure is unexplained.
+                    Resuming authorizes VS Marketplace and npm publishing only; it does not recreate or repair the GitHub release.
+                    Run: $(System.CollectionUri)$(System.TeamProjectId)/_build/results?buildId=$(Build.BuildId)
+                  onTimeout: reject
 
           - deployment: deploy_kiota
             templateContext:
@@ -1454,6 +1466,14 @@ extends:
                   targetPath: "$(Pipeline.Workspace)/scripts"
             dependsOn:
               - github_release
+              - github_release_validation
+            condition: >-
+              and(not(canceled()),
+                or(
+                  and(eq(dependencies.github_release.result, 'Succeeded'), eq(dependencies.github_release_validation.result, 'Skipped')),
+                  and(eq(dependencies.github_release.result, 'SucceededWithIssues'), eq(dependencies.github_release_validation.result, 'Succeeded'))
+                )
+              )
             steps:
               - task: UseNode@1
                 inputs:
