@@ -357,20 +357,32 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 
     private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters, string? baseUrl)
     {
-        // Use the provided baseUrl or default to "http://localhost/"
         baseUrl ??= Constants.LocalHostUrl;
-
         var (path, query) = HttpConventionService.SplitUrlTemplate(urlTemplateString, baseUrl);
+        var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
         // OpenAPI allows a path parameter and a query parameter to share a wire name.
-        var url = new Uri(Expand(path, pathParameters) + Expand(query, queryParameters)).ToString();
+        var expanded = Expand(path, pathParameters) + Expand(query, queryParameters);
+        // Preserve literal backslashes before Uri normalizes them to slashes.
+        var url = new Uri(expanded.Replace("\\", "%5C", StringComparison.Ordinal)).AbsoluteUri;
+        foreach (var (token, variable) in placeholders)
+            url = url.Replace(token, variable, StringComparison.Ordinal);
         return url.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
             ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(baseUrl.Length))
             : url;
 
-        static string Expand(string template, CodeProperty[] parameters) =>
-            string.IsNullOrEmpty(template) ? string.Empty : Std.UriTemplate.Expand(template, parameters.ToDictionary(
-                static item => item.WireName,
-                static item => (object)$"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}",
-                StringComparer.Ordinal));
+        string Expand(string template, CodeProperty[] parameters)
+        {
+            if (string.IsNullOrEmpty(template)) return string.Empty;
+            var values = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var parameter in parameters)
+            {
+                // Use temporary tokens so that an encoded literal such as %7B%7Bid%7D%7D
+                // never becomes an HTTP variable when restoring the placeholders.
+                var token = Guid.NewGuid().ToString("N");
+                values.Add(parameter.WireName, token);
+                placeholders.Add(token, $"{{{{{parameter.Name.ToFirstCharacterLowerCase()}}}}}");
+            }
+            return Std.UriTemplate.Expand(template, values);
+        }
     }
 }

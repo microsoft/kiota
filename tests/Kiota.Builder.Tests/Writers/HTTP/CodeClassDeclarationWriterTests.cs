@@ -449,30 +449,55 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("GET {{hostAddress}}/widgets/{{idPath}}?id={{id}} HTTP/1.1", result);
     }
 
-    [Fact]
-    public async Task KeepsAuthorizationSeparateFromPathAndQueryVariables()
+    [Theory]
+    [InlineData("Http", "bearerAuth")]
+    [InlineData("ApiKey", "apiKeyAuth")]
+    public async Task KeepsAuthorizationSeparateFromPathAndQueryVariables(string scheme, string variable)
     {
         var widgets = root.AddNamespace("Widgets");
         var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
-        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{bearerAuth}{?bearerAuth}");
-        AddIndexer(collection, item, "bearerAuth");
-        AddQueryParameter(item, "bearerAuth");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", $"/widgets/{{{variable}}}{{?{variable}}}");
+        AddIndexer(collection, item, variable);
+        AddQueryParameter(item, variable);
         item.AddProperty(new CodeProperty
         {
             Name = "headers",
             Kind = CodePropertyKind.Headers,
-            Type = new CodeType { Name = "Http", IsExternal = true }
+            Type = new CodeType { Name = scheme, IsExternal = true }
         });
 
         await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
         writer.Write(item.StartBlock);
 
         var result = tw.ToString();
-        Assert.Contains("Authorization: {{bearerAuth}}", result);
-        Assert.DoesNotContain("@bearerAuth =", result);
-        Assert.Contains("@bearerAuthPath =", result);
-        Assert.Contains("@bearerAuthQuery =", result);
-        Assert.Contains("GET {{hostAddress}}/widgets/{{bearerAuthPath}}?bearerAuth={{bearerAuthQuery}} HTTP/1.1", result);
+        var auth = "{{" + variable + "}}";
+        Assert.Contains("Authorization: " + auth, result);
+        Assert.DoesNotContain($"@{variable} =", result);
+        Assert.Contains($"@{variable}Path =", result);
+        Assert.Contains($"@{variable}Query =", result);
+        var request = Assert.Single(result.Split(Environment.NewLine), line => line.StartsWith("GET ", StringComparison.Ordinal));
+        Assert.DoesNotContain(auth, request);
+        Assert.Equal($"GET {{{{hostAddress}}}}/widgets/{{{{{variable}Path}}}}?{variable}={{{{{variable}Query}}}} HTTP/1.1", request);
+    }
+
+    [Theory]
+    [InlineData("a\"'\\$\r\n\t b", "a%22'%5C$%0D%0A%09%20b")]
+    [InlineData("a%22%27%5C%24%0D%0A%09%20b", "a%22%27%5C%24%0D%0A%09%20b")]
+    [InlineData("a%7B%7BidPath%7D%7Db", "a%7B%7BidPath%7D%7Db")]
+    public async Task KeepsExpandedRequestOnOneLineWithEscapedUrlComponents(string value, string escaped)
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder",
+            $"/widgets/{value}/{{id}}?hint={value}&id={{id}}");
+        AddIndexer(collection, item, "id");
+        AddQueryParameter(item, "id");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        var request = Assert.Single(tw.ToString().Split(Environment.NewLine), line => line.StartsWith("GET ", StringComparison.Ordinal));
+        Assert.Equal($"GET {{{{hostAddress}}}}/widgets/{escaped}/{{{{idPath}}}}?hint={escaped}&id={{{{id}}}} HTTP/1.1", request);
     }
 
     private static void AddQueryParameter(CodeClass builder, string name)
