@@ -400,21 +400,31 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("GET {{hostAddress}}/widgets/-/{{aliasId}} HTTP/1.1", result);
     }
 
-    [Fact]
-    public async Task PreservesTheTemplateKeyWhenAPathParameterConflictsWithAMethod()
+    [Theory]
+    [InlineData("get", "/widgets/{get}", "getPath")]
+    [InlineData("baseurl", "/widgets/{+baseurl}", "baseurlPath")]
+    [InlineData("baseUrl", "/widgets/{+baseUrl}", "baseUrlPath")]
+    [InlineData("hostAddress", "/widgets/{hostAddress}", "hostAddressPath")]
+    public async Task PreservesTheTemplateKeyWhenAPathVariableNeedsRenaming(string key, string path, string variable)
     {
         var widgets = root.AddNamespace("Widgets");
         var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
-        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{get}");
-        AddIndexer(collection, item, "get");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", path);
+        item.AddProperty(new CodeProperty
+        {
+            Name = "BaseUrl",
+            DefaultValue = "https://example.org",
+            Type = new CodeType { Name = "string", IsExternal = true }
+        });
+        AddIndexer(collection, item, key);
 
         await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
         writer.Write(item.StartBlock);
 
-        Assert.Equal("get", item.GetPropertyOfKind(CodePropertyKind.PathParameters).WireName);
+        Assert.Equal(key, Assert.Single(item.Properties, p => p.IsOfKind(CodePropertyKind.PathParameters)).WireName);
         var result = tw.ToString();
-        Assert.Contains("@getPath =", result);
-        Assert.Contains("GET {{hostAddress}}/widgets/{{getPath}} HTTP/1.1", result);
+        Assert.Contains($"@{variable} =", result);
+        Assert.Contains($"GET {{{{hostAddress}}}}/widgets/{{{{{variable}}}}} HTTP/1.1", result);
     }
 
     private static CodeClass AddGetBuilder(CodeNamespace ns, string name, string path)

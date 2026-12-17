@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.Writers.Http;
 using Microsoft.Extensions.Logging;
 
 namespace Kiota.Builder.Refiners;
@@ -101,7 +102,7 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
             codeClass.GetPropertyOfKind(CodePropertyKind.UrlTemplate) is { } template)
         {
             // A query parameter can have the same name as an indexer on a sibling route.
-            var path = template.DefaultValue.Split('?', 2)[0].Replace("{+baseurl}", string.Empty, StringComparison.Ordinal);
+            var path = HttpConventionService.ReplaceBaseUrlPrefix(template.DefaultValue, string.Empty).Split('?', 2)[0];
             var addedKeys = new HashSet<string>(StringComparer.Ordinal);
             for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
                  current.Parent is CodeNamespace parent;
@@ -142,7 +143,8 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
     {
         var candidate = name;
         var suffix = 1;
-        while (builder.ContainsMember(candidate) ||
+        while (candidate.Equals(HttpConventionService.HostAddressVariable, StringComparison.OrdinalIgnoreCase) ||
+               builder.ContainsMember(candidate) ||
                builder.InnerClasses.Any(c => c.IsOfKind(CodeClassKind.QueryParameters) && c.ContainsMember(candidate)))
         {
             candidate = suffix == 1 ? $"{name}Path" : $"{name}Path{suffix}";

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Extensions;
-using Microsoft.Kiota.Abstractions;
 using Microsoft.OpenApi;
 
 namespace Kiota.Builder.Writers.Http;
@@ -12,7 +11,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 {
     private static class Constants
     {
-        internal const string BaseUrlPropertyName = "hostAddress";
         internal const string PathParameters = "pathParameters";
         internal const string BaseUrl = "baseUrl";
         internal const string ApiKeyAuth = "apiKeyAuth";
@@ -364,18 +362,17 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         // Use the provided baseUrl or default to "http://localhost/"
         baseUrl ??= Constants.LocalHostUrl;
 
-        // unquote the urlTemplate string and replace the {+baseurl} with the actual base url string
-        urlTemplateString = urlTemplateString.Trim('"').Replace("{+baseurl}", baseUrl, StringComparison.InvariantCultureIgnoreCase);
+        urlTemplateString = HttpConventionService.ReplaceBaseUrlPrefix(urlTemplateString, baseUrl);
 
-        // Build RequestInformation using the URL
-        var requestInformation = new RequestInformation()
-        {
-            UrlTemplate = urlTemplateString,
-            QueryParameters = queryParameters.ToDictionary(item => item.WireName, item => $"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}" as object),
-            PathParameters = pathParameters.ToDictionary(item => item.WireName, item => $"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}" as object),
-        };
-
-        // Erase baseUrl and use the placeholder variable {baseUrl} already defined in the snippet
-        return requestInformation.URI.ToString().Replace(baseUrl, $"{{{{{Constants.BaseUrlPropertyName}}}}}", StringComparison.InvariantCultureIgnoreCase);
+        // Expand the remaining variables directly. RequestInformation treats any {+baseurl}
+        // expression, even one in the path, as a reference to the server.
+        var variables = pathParameters.Concat(queryParameters).ToDictionary(
+            static item => item.WireName,
+            static item => (object)$"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}",
+            StringComparer.Ordinal);
+        var url = new Uri(Std.UriTemplate.Expand(urlTemplateString, variables)).ToString();
+        return url.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
+            ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(baseUrl.Length))
+            : url;
     }
 }

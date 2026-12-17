@@ -7,6 +7,18 @@ namespace Kiota.Builder.Writers.Http;
 
 public class HttpConventionService : CommonLanguageConventionService
 {
+    internal const string HostAddressVariable = "hostAddress";
+
+    internal static string ReplaceBaseUrlPrefix(string urlTemplate, string replacement)
+    {
+        const string prefix = "{+baseurl}";
+        var template = urlTemplate.Trim('"');
+        // A later {+baseurl} can be a reserved expansion of an actual path parameter.
+        return template.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? string.Concat(replacement, template.AsSpan(prefix.Length))
+            : template;
+    }
+
     public HttpConventionService()
     {
     }
