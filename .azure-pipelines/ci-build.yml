@@ -545,7 +545,7 @@ extends:
                       >>"%CFG%" echo     ^<add key="GraphDeveloperExperiences_Public" value="$(privateFeedBaseUrl)/nuget/v3/index.json" /^>
                       >>"%CFG%" echo   ^</packageSources^>
                       >>"%CFG%" echo ^</configuration^>
-                      dotnet tool install --global PowerShell --configfile "%CFG%"
+                      dotnet tool install --global PowerShell --version 7.6.10 --configfile "%CFG%"
                     displayName: "Install PowerShell"
                     condition: and(succeeded(), eq('${{ distribution.hostArchitecture }}', 'arm64'))
                     # powershell is not installed by default on arm64 images
