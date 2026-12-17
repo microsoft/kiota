@@ -47,17 +47,11 @@
       },
       {
         "Language": "typescript",
-        "Rationale": "Kiota client generation fails with api from 2026-06-17 - https://github.com/microsoft/kiota/issues/7802"
+        "Rationale": "Generation succeeds but tsc -noEmit fails with api from 2026-11-26: error interfaces cannot extend both ApiError and PublicApiCommonErrorResponse (TS2320), 'query' is not a known navigation metadata key (TS2353), and string-or-array request values are passed to single-value serializers (TS2345)"
       },
       {
         "Language": "dart",
         "Rationale": "Compilation fails with api from 2026-06-18 - https://github.com/microsoft/kiota/issues/7807"
-      }
-    ],
-    "IdempotencySuppressions": [
-      {
-        "Language": "typescript",
-        "Rationale": "Kiota client generation fails with api from 2026-06-17 - https://github.com/microsoft/kiota/issues/7802"
       }
     ]
   },
