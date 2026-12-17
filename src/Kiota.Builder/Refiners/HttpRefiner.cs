@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
 using Kiota.Builder.Extensions;
+using Kiota.Builder.Writers.Http;
 using Microsoft.Extensions.Logging;
 
 namespace Kiota.Builder.Refiners;
@@ -44,7 +45,7 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
             );
             cancellationToken.ThrowIfCancellationRequested();
             SetBaseUrlForRequestBuilderMethods(generatedCode, GetBaseUrl(generatedCode));
-            AddPathParameters(generatedCode);
+            RefineHttpParameters(generatedCode);
             // Remove unused code from the DOM e.g Models, BarrelInitializers, e.t.c
             RemoveUnusedCodeElements(generatedCode);
         }, cancellationToken);
@@ -95,44 +96,72 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
         CrawlTree(element, RemoveUnusedCodeElements);
     }
 
-    private void AddPathParameters(CodeElement element)
+    private static void RefineHttpParameters(CodeElement element)
     {
-        var parent = element.GetImmediateParentOfType<CodeNamespace>().Parent;
-        while (parent is not null)
+        if (element is CodeClass { Kind: CodeClassKind.RequestBuilder } codeClass &&
+            codeClass.GetPropertyOfKind(CodePropertyKind.UrlTemplate) is { } template)
         {
-            var codeIndexer = parent.GetChildElements(false)
-                .OfType<CodeClass>()
-                .FirstOrDefault()?
-                .GetChildElements(false)
-                .OfType<CodeMethod>()
-                .FirstOrDefault(static x => x.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility));
-
-            if (codeIndexer is not null && element is CodeClass codeClass)
+            foreach (var queryClass in codeClass.InnerClasses.Where(static c => c.IsOfKind(CodeClassKind.QueryParameters)))
             {
-                // Retrieve all the parameters of kind CodeParameterKind.Custom
-                var customProperties = codeIndexer.Parameters
-                    .Where(static x => x.IsOfKind(CodeParameterKind.Custom))
-                    .Select(x => new CodeProperty
-                    {
-                        Name = x.Name,
-                        Kind = CodePropertyKind.PathParameters,
-                        Type = x.Type,
-                        Access = AccessModifier.Public,
-                        DefaultValue = x.DefaultValue,
-                        SerializationName = x.SerializationName,
-                        Documentation = x.Documentation
-                    })
-                    .ToArray();
-
-                if (customProperties.Length > 0)
+                foreach (var property in queryClass.Properties.Where(static p =>
+                    !HttpConventionService.IsValidVariableName(p.Name) || HttpConventionService.IsEnvironmentVariable(p.Name)))
                 {
-                    codeClass.AddProperty(customProperties);
+                    property.SerializationName = property.WireName;
+                    queryClass.RenameChildElement(property.Name, GetVariableName(codeClass, property.Name, "Query"));
                 }
             }
 
-            parent = parent.Parent?.GetImmediateParentOfType<CodeNamespace>();
+            var (path, _, _) = HttpConventionService.SplitUrlTemplate(template.DefaultValue);
+            var addedKeys = new HashSet<string>(StringComparer.Ordinal);
+            for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
+                 current.Parent is CodeNamespace parent;
+                 current = parent)
+            {
+                if (!current.IsItemNamespace) continue;
+
+                var parameters = parent.Classes
+                    .Where(IsRequestBuilderClass)
+                    .SelectMany(static builder => builder.UnorderedMethods)
+                    .Where(static method => method.IsOfKind(CodeMethodKind.IndexerBackwardCompatibility))
+                    .SelectMany(static method => method.Parameters)
+                    .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Custom));
+                foreach (var parameter in parameters)
+                {
+                    var key = parameter.WireName;
+                    if (!path.Contains($"{{{key}}}", StringComparison.Ordinal) &&
+                        !path.Contains($"{{+{key}}}", StringComparison.Ordinal)) continue;
+                    if (!addedKeys.Add(key)) continue;
+
+                    codeClass.AddProperty(new CodeProperty
+                    {
+                        Name = GetVariableName(codeClass, parameter.Name, "Path"),
+                        Kind = CodePropertyKind.PathParameters,
+                        Type = (CodeTypeBase)parameter.Type.Clone(),
+                        Access = AccessModifier.Public,
+                        DefaultValue = parameter.DefaultValue,
+                        SerializationName = key,
+                        Documentation = parameter.Documentation
+                    });
+                }
+            }
         }
-        CrawlTree(element, AddPathParameters);
+        CrawlTree(element, RefineHttpParameters);
+    }
+
+    private static string GetVariableName(CodeClass builder, string name, string location)
+    {
+        if (!HttpConventionService.IsValidVariableName(name))
+            name = location + "Value";
+        var candidate = name;
+        var suffix = 1;
+        while (HttpConventionService.IsEnvironmentVariable(candidate) ||
+               builder.ContainsMember(candidate) ||
+               builder.InnerClasses.Any(c => c.IsOfKind(CodeClassKind.QueryParameters) && c.ContainsMember(candidate)))
+        {
+            candidate = suffix == 1 ? $"{name}{location}" : $"{name}{location}{suffix}";
+            suffix++;
+        }
+        return candidate;
     }
 
     private static bool IsRequestBuilderClass(CodeElement element)

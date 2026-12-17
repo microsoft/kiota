@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Extensions;
-using Microsoft.Kiota.Abstractions;
 using Microsoft.OpenApi;
 
 namespace Kiota.Builder.Writers.Http;
@@ -12,20 +11,16 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 {
     private static class Constants
     {
-        internal const string BaseUrlPropertyName = "hostAddress";
         internal const string PathParameters = "pathParameters";
-        internal const string BaseUrl = "baseUrl";
-        internal const string ApiKeyAuth = "apiKeyAuth";
-        internal const string BearerAuth = "bearerAuth";
         internal const string HttpVersion = "HTTP/1.1";
         internal const string LocalHostUrl = "http://localhost/";
 
         internal static Dictionary<string, string> SchemeTypeMapping = new()
         {
-            { SecuritySchemeType.ApiKey.ToString().ToLowerInvariant(), ApiKeyAuth },
-            { SecuritySchemeType.Http.ToString().ToLowerInvariant(), BearerAuth },
-            { SecuritySchemeType.OAuth2.ToString().ToLowerInvariant(), BearerAuth },
-            { SecuritySchemeType.OpenIdConnect.ToString().ToLowerInvariant(), BearerAuth }
+            { SecuritySchemeType.ApiKey.ToString().ToLowerInvariant(), HttpConventionService.ApiKeyAuthVariable },
+            { SecuritySchemeType.Http.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable },
+            { SecuritySchemeType.OAuth2.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable },
+            { SecuritySchemeType.OpenIdConnect.ToString().ToLowerInvariant(), HttpConventionService.BearerAuthVariable }
         };
     }
 
@@ -45,8 +40,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 
             // Retrieve all path parameters
             var pathParameters = GetPathParameters(requestBuilderClass);
-
-            var baseUrl = GetBaseUrl(requestBuilderClass);
 
             var httpMethods = GetHttpMethods(requestBuilderClass);
             var methodQueriesAndParameters = new Dictionary<CodeMethod, List<CodeProperty>>();
@@ -81,7 +74,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 foreach (var (method, parameters) in methodQueriesAndParameters)
                 {
                     // Write the HTTP methods
-                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method);
                 }
             }
             else
@@ -89,7 +82,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 // Write the HTTP methods without query parameters
                 foreach (var method in httpMethods)
                 {
-                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method);
                 }
             }
 
@@ -128,18 +121,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             .ToArray();
 
         return pathParameters;
-    }
-
-    /// <summary>
-    /// Retrieves the base URL for the given request builder class.
-    /// </summary>
-    /// <param name="requestBuilderClass">The request builder class containing the base URL property.</param>
-    /// <returns>The base URL as a string, or null if not found.</returns>
-    private static string? GetBaseUrl(CodeClass requestBuilderClass)
-    {
-        // Retrieve the base URL property from the request builder class
-        return requestBuilderClass.Properties
-            .FirstOrDefault(property => property.Name.Equals(Constants.BaseUrl, StringComparison.OrdinalIgnoreCase))?.DefaultValue;
     }
 
     /// <summary>
@@ -221,15 +202,13 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     /// <param name="queryParameters">The array of query parameters.</param>
     /// <param name="pathParameters">The array of path parameters.</param>
     /// <param name="urlTemplateProperty">The URL template property containing the URL template.</param>
-    /// <param name="baseUrl">The base URL.</param>
     private static void WriteHttpMethods(
         CodeClass requestBuilderClass,
         LanguageWriter writer,
         CodeProperty[] queryParameters,
         CodeProperty[] pathParameters,
         CodeProperty urlTemplateProperty,
-        CodeMethod method,
-        string? baseUrl)
+        CodeMethod method)
     {
 
         // Write the method documentation as a comment
@@ -239,8 +218,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         var url = BuildUrlStringFromTemplate(
             urlTemplateProperty.DefaultValue,
             queryParameters,
-            pathParameters,
-            baseUrl
+            pathParameters
         );
 
         // Write the HTTP operation (e.g., GET, POST, PATCH, etc.)
@@ -359,23 +337,35 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         }
     }
 
-    private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters, string? baseUrl)
+    private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters)
     {
-        // Use the provided baseUrl or default to "http://localhost/"
-        baseUrl ??= Constants.LocalHostUrl;
+        var (path, query, hasBaseUrl) = HttpConventionService.SplitUrlTemplate(urlTemplateString);
+        var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
+        // OpenAPI allows a path parameter and a query parameter to share a wire name.
+        var expanded = Expand(path, pathParameters) + Expand(query, queryParameters);
+        // Escape relative paths against a fixed origin. The configured server URL belongs
+        // in the environment and may change form under URI canonicalization.
+        var absolute = hasBaseUrl ? Constants.LocalHostUrl + expanded : expanded;
+        var url = new Uri(absolute.Replace("\\", "%5C", StringComparison.Ordinal)).AbsoluteUri;
+        foreach (var (token, variable) in placeholders)
+            url = url.Replace(token, variable, StringComparison.Ordinal);
+        return hasBaseUrl
+            ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(Constants.LocalHostUrl.Length))
+            : url;
 
-        // unquote the urlTemplate string and replace the {+baseurl} with the actual base url string
-        urlTemplateString = urlTemplateString.Trim('"').Replace("{+baseurl}", baseUrl, StringComparison.InvariantCultureIgnoreCase);
-
-        // Build RequestInformation using the URL
-        var requestInformation = new RequestInformation()
+        string Expand(string template, CodeProperty[] parameters)
         {
-            UrlTemplate = urlTemplateString,
-            QueryParameters = queryParameters.ToDictionary(item => item.WireName, item => $"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}" as object),
-            PathParameters = pathParameters.ToDictionary(item => item.WireName, item => $"{{{{{item.Name.ToFirstCharacterLowerCase()}}}}}" as object),
-        };
-
-        // Erase baseUrl and use the placeholder variable {baseUrl} already defined in the snippet
-        return requestInformation.URI.ToString().Replace(baseUrl, $"{{{{{Constants.BaseUrlPropertyName}}}}}", StringComparison.InvariantCultureIgnoreCase);
+            if (string.IsNullOrEmpty(template)) return string.Empty;
+            var values = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var parameter in parameters)
+            {
+                // Use temporary tokens so that an encoded literal such as %7B%7Bid%7D%7D
+                // never becomes an HTTP variable when restoring the placeholders.
+                var token = Guid.NewGuid().ToString("N");
+                values.Add(parameter.WireName, token);
+                placeholders.Add(token, $"{{{{{parameter.Name.ToFirstCharacterLowerCase()}}}}}");
+            }
+            return Std.UriTemplate.Expand(template, values);
+        }
     }
 }

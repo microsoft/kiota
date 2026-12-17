@@ -7,6 +7,34 @@ namespace Kiota.Builder.Writers.Http;
 
 public class HttpConventionService : CommonLanguageConventionService
 {
+    internal const string HostAddressVariable = "hostAddress";
+    internal const string BearerAuthVariable = "bearerAuth";
+    internal const string ApiKeyAuthVariable = "apiKeyAuth";
+
+    internal static bool IsEnvironmentVariable(string name) =>
+        name.Equals(HostAddressVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(BearerAuthVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(ApiKeyAuthVariable, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("basicAuth", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsValidVariableName(string name) =>
+        !string.IsNullOrEmpty(name) && name.All(static c => char.IsLetterOrDigit(c) || c == '_');
+
+    internal static (string Path, string Query, bool HasBaseUrl) SplitUrlTemplate(string urlTemplate)
+    {
+        const string prefix = "{+baseurl}";
+        var template = urlTemplate.Trim('"');
+        // A query can start with a literal '?' or a URI template expression such as '{?id*}'.
+        var queryStart = template.IndexOf('?', StringComparison.Ordinal);
+        if (queryStart > 0 && template[queryStart - 1] == '{') queryStart--;
+        var path = queryStart < 0 ? template : template[..queryStart];
+        var query = queryStart < 0 ? string.Empty : template[queryStart..];
+
+        // A later {+baseurl} can be a reserved expansion of an actual path parameter.
+        var hasBaseUrl = path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return (hasBaseUrl ? path[prefix.Length..] : path, query, hasBaseUrl);
+    }
+
     public HttpConventionService()
     {
     }

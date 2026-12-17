@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- HTTP: Preserve the correct item path parameters when models or request builders share a namespace, including parameters whose names conflict with request methods.
+
 ## [1.40.0] - 2026-12-16
 
 ### Added
