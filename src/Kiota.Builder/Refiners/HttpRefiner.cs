@@ -103,14 +103,15 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
         {
             foreach (var queryClass in codeClass.InnerClasses.Where(static c => c.IsOfKind(CodeClassKind.QueryParameters)))
             {
-                foreach (var property in queryClass.Properties.Where(static p => HttpConventionService.IsEnvironmentVariable(p.Name)))
+                foreach (var property in queryClass.Properties.Where(static p =>
+                    !HttpConventionService.IsValidVariableName(p.Name) || HttpConventionService.IsEnvironmentVariable(p.Name)))
                 {
                     property.SerializationName = property.WireName;
                     queryClass.RenameChildElement(property.Name, GetVariableName(codeClass, property.Name, "Query"));
                 }
             }
 
-            var (path, _) = HttpConventionService.SplitUrlTemplate(template.DefaultValue, string.Empty);
+            var (path, _, _) = HttpConventionService.SplitUrlTemplate(template.DefaultValue);
             var addedKeys = new HashSet<string>(StringComparer.Ordinal);
             for (var current = codeClass.GetImmediateParentOfType<CodeNamespace>();
                  current.Parent is CodeNamespace parent;
@@ -149,6 +150,8 @@ public class HttpRefiner(GenerationConfiguration configuration, ILogger? logger)
 
     private static string GetVariableName(CodeClass builder, string name, string location)
     {
+        if (!HttpConventionService.IsValidVariableName(name))
+            name = location + "Value";
         var candidate = name;
         var suffix = 1;
         while (HttpConventionService.IsEnvironmentVariable(candidate) ||

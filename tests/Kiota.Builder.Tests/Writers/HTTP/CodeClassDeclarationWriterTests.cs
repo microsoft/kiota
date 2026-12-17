@@ -449,6 +449,42 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("GET {{hostAddress}}/widgets/{{idPath}}?id={{id}} HTTP/1.1", result);
     }
 
+    [Fact]
+    public async Task KeepsTheHostPlaceholderWhenTheServerPathRequiresEscaping()
+    {
+        var widgets = AddGetBuilder(root.AddNamespace("Widgets"), "WidgetsRequestBuilder", "/widgets");
+        widgets.AddProperty(new CodeProperty
+        {
+            Name = "BaseUrl",
+            DefaultValue = "https://example.org/café",
+            Type = new CodeType { Name = "string", IsExternal = true }
+        });
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(widgets.StartBlock);
+
+        Assert.Contains("GET {{hostAddress}}/widgets HTTP/1.1", tw.ToString());
+        Assert.DoesNotContain("example.org", tw.ToString());
+    }
+
+    [Fact]
+    public async Task UsesOneSafeLocalNameForTheDeclarationAndRequest()
+    {
+        var widgets = root.AddNamespace("Widgets");
+        var collection = AddGetBuilder(widgets, "WidgetsRequestBuilder", "/widgets");
+        var item = AddGetBuilder(widgets.EnsureItemNamespace(), "WidgetItemRequestBuilder", "/widgets/{%7B%7D}");
+        AddIndexer(collection, item, "{\r\n\t}", "%7B%7D");
+
+        await ILanguageRefiner.RefineAsync(new GenerationConfiguration { Language = GenerationLanguage.HTTP }, root, cancellationToken: TestContext.Current.CancellationToken);
+        writer.Write(item.StartBlock);
+
+        Assert.Equal("%7B%7D", item.GetPropertyOfKind(CodePropertyKind.PathParameters).WireName);
+        var result = tw.ToString();
+        Assert.Contains("@pathValue =", result);
+        Assert.Contains("GET {{hostAddress}}/widgets/{{pathValue}} HTTP/1.1", result);
+        Assert.DoesNotContain("{\r\n\t}", result);
+    }
+
     [Theory]
     [InlineData("Http", "bearerAuth")]
     [InlineData("ApiKey", "apiKeyAuth")]
@@ -532,7 +568,7 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         return builder;
     }
 
-    private static void AddIndexer(CodeClass builder, CodeClass item, string parameterName)
+    private static void AddIndexer(CodeClass builder, CodeClass item, string parameterName, string wireName = null)
     {
         builder.AddIndexer(new CodeIndexer
         {
@@ -540,7 +576,7 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
             IndexParameter = new CodeParameter
             {
                 Name = parameterName,
-                SerializationName = parameterName,
+                SerializationName = wireName ?? parameterName,
                 Type = new CodeType { Name = "string", IsExternal = true }
             },
             ReturnType = new CodeType { TypeDefinition = item }

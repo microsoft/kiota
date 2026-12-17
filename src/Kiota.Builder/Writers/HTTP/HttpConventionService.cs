@@ -17,7 +17,10 @@ public class HttpConventionService : CommonLanguageConventionService
         name.Equals(ApiKeyAuthVariable, StringComparison.OrdinalIgnoreCase) ||
         name.Equals("basicAuth", StringComparison.OrdinalIgnoreCase);
 
-    internal static (string Path, string Query) SplitUrlTemplate(string urlTemplate, string baseUrl)
+    internal static bool IsValidVariableName(string name) =>
+        !string.IsNullOrEmpty(name) && name.All(static c => char.IsLetterOrDigit(c) || c == '_');
+
+    internal static (string Path, string Query, bool HasBaseUrl) SplitUrlTemplate(string urlTemplate)
     {
         const string prefix = "{+baseurl}";
         var template = urlTemplate.Trim('"');
@@ -28,9 +31,8 @@ public class HttpConventionService : CommonLanguageConventionService
         var query = queryStart < 0 ? string.Empty : template[queryStart..];
 
         // A later {+baseurl} can be a reserved expansion of an actual path parameter.
-        if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            path = string.Concat(baseUrl, path.AsSpan(prefix.Length));
-        return (path, query);
+        var hasBaseUrl = path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return (hasBaseUrl ? path[prefix.Length..] : path, query, hasBaseUrl);
     }
 
     public HttpConventionService()

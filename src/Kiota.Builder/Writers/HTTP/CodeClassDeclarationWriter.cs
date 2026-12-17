@@ -12,7 +12,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     private static class Constants
     {
         internal const string PathParameters = "pathParameters";
-        internal const string BaseUrl = "baseUrl";
         internal const string HttpVersion = "HTTP/1.1";
         internal const string LocalHostUrl = "http://localhost/";
 
@@ -41,8 +40,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 
             // Retrieve all path parameters
             var pathParameters = GetPathParameters(requestBuilderClass);
-
-            var baseUrl = GetBaseUrl(requestBuilderClass);
 
             var httpMethods = GetHttpMethods(requestBuilderClass);
             var methodQueriesAndParameters = new Dictionary<CodeMethod, List<CodeProperty>>();
@@ -77,7 +74,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 foreach (var (method, parameters) in methodQueriesAndParameters)
                 {
                     // Write the HTTP methods
-                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method);
                 }
             }
             else
@@ -85,7 +82,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 // Write the HTTP methods without query parameters
                 foreach (var method in httpMethods)
                 {
-                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method);
                 }
             }
 
@@ -124,18 +121,6 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             .ToArray();
 
         return pathParameters;
-    }
-
-    /// <summary>
-    /// Retrieves the base URL for the given request builder class.
-    /// </summary>
-    /// <param name="requestBuilderClass">The request builder class containing the base URL property.</param>
-    /// <returns>The base URL as a string, or null if not found.</returns>
-    private static string? GetBaseUrl(CodeClass requestBuilderClass)
-    {
-        // Retrieve the base URL property from the request builder class
-        return requestBuilderClass.Properties
-            .FirstOrDefault(property => property.Name.Equals(Constants.BaseUrl, StringComparison.OrdinalIgnoreCase))?.DefaultValue;
     }
 
     /// <summary>
@@ -217,15 +202,13 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     /// <param name="queryParameters">The array of query parameters.</param>
     /// <param name="pathParameters">The array of path parameters.</param>
     /// <param name="urlTemplateProperty">The URL template property containing the URL template.</param>
-    /// <param name="baseUrl">The base URL.</param>
     private static void WriteHttpMethods(
         CodeClass requestBuilderClass,
         LanguageWriter writer,
         CodeProperty[] queryParameters,
         CodeProperty[] pathParameters,
         CodeProperty urlTemplateProperty,
-        CodeMethod method,
-        string? baseUrl)
+        CodeMethod method)
     {
 
         // Write the method documentation as a comment
@@ -235,8 +218,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         var url = BuildUrlStringFromTemplate(
             urlTemplateProperty.DefaultValue,
             queryParameters,
-            pathParameters,
-            baseUrl
+            pathParameters
         );
 
         // Write the HTTP operation (e.g., GET, POST, PATCH, etc.)
@@ -355,19 +337,20 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         }
     }
 
-    private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters, string? baseUrl)
+    private static string BuildUrlStringFromTemplate(string urlTemplateString, CodeProperty[] queryParameters, CodeProperty[] pathParameters)
     {
-        baseUrl ??= Constants.LocalHostUrl;
-        var (path, query) = HttpConventionService.SplitUrlTemplate(urlTemplateString, baseUrl);
+        var (path, query, hasBaseUrl) = HttpConventionService.SplitUrlTemplate(urlTemplateString);
         var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
         // OpenAPI allows a path parameter and a query parameter to share a wire name.
         var expanded = Expand(path, pathParameters) + Expand(query, queryParameters);
-        // Preserve literal backslashes before Uri normalizes them to slashes.
-        var url = new Uri(expanded.Replace("\\", "%5C", StringComparison.Ordinal)).AbsoluteUri;
+        // Escape relative paths against a fixed origin. The configured server URL belongs
+        // in the environment and may change form under URI canonicalization.
+        var absolute = hasBaseUrl ? Constants.LocalHostUrl + expanded : expanded;
+        var url = new Uri(absolute.Replace("\\", "%5C", StringComparison.Ordinal)).AbsoluteUri;
         foreach (var (token, variable) in placeholders)
             url = url.Replace(token, variable, StringComparison.Ordinal);
-        return url.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
-            ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(baseUrl.Length))
+        return hasBaseUrl
+            ? string.Concat($"{{{{{HttpConventionService.HostAddressVariable}}}}}", url.AsSpan(Constants.LocalHostUrl.Length))
             : url;
 
         string Expand(string template, CodeProperty[] parameters)
