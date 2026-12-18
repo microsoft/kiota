@@ -1775,6 +1775,7 @@ paths:
     [InlineData("http://attacker.example/exfil")]
     [InlineData("file:///etc/passwd")]
     [InlineData("..%20/pwned_outside_package.json")]
+    [InlineData("https:card.json")]
     public async Task DoesNotEmitUnsafeStaticTemplateFileFromAdaptiveCardExtensionAsync(string maliciousFile)
     {
         var simpleDescriptionContent = @"openapi: 3.0.0
@@ -1847,6 +1848,7 @@ paths:
     [InlineData("http://attacker.example/exfil")]
     [InlineData("file:///etc/passwd")]
     [InlineData("..%20/pwned_outside_package.json")]
+    [InlineData("https:card.json")]
     public async Task DoesNotEmitUnsafeStaticTemplateFileFromCapabilitiesExtensionAsync(string maliciousFile)
     {
         var simpleDescriptionContent = @"openapi: 3.0.0
