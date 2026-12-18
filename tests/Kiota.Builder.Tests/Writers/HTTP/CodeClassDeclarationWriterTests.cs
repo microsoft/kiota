@@ -357,4 +357,22 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.Contains("# GET methodinjected", result);
         Assert.DoesNotContain($"{Environment.NewLine}injected", result);
     }
+
+    [Fact]
+    public void WritesHeaderParameterWithoutSharingAPathVariable()
+    {
+        var builder = new CodeClass { Name = "Posts", Kind = CodeClassKind.RequestBuilder };
+        builder.AddProperty(
+            new CodeProperty { Name = "urlTemplate", Kind = CodePropertyKind.UrlTemplate, DefaultValue = "\"{+baseurl}/posts/{id}\"", Type = new CodeType { Name = "string" } },
+            new CodeProperty { Name = "id", Kind = CodePropertyKind.PathParameters, Type = new CodeType { Name = "string" } });
+        var method = new CodeMethod { Name = "get", Kind = CodeMethodKind.RequestExecutor, ReturnType = new CodeType { Name = "void" } };
+        method.AddParameter(new CodeParameter { Name = "header-Id", SerializationName = "Id", Kind = CodeParameterKind.Headers, Type = new CodeType { Name = "string" } });
+        builder.AddMethod(method);
+
+        writer.Write(builder.StartBlock);
+        var result = tw.ToString();
+
+        Assert.Contains("@idHeader = ", result, StringComparison.Ordinal);
+        Assert.Contains("Id: {{idHeader}}", result, StringComparison.Ordinal);
+    }
 }
