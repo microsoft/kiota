@@ -57,6 +57,12 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             // Write path parameters
             WritePathParameters(pathParameters, writer);
 
+            // Write header parameters
+            var reservedVariableNames = queryParameters.Concat(pathParameters)
+                .Select(static property => property.Name.ToFirstCharacterLowerCase())
+                .Concat([Constants.BaseUrlPropertyName, Constants.ApiKeyAuth, Constants.BearerAuth]);
+            var headerVariableNames = WriteHeaderParameters(httpMethods, reservedVariableNames, writer);
+
             foreach (var method in httpMethods)
             {
                 var builderClassName = requestBuilderClass.Name;
@@ -81,7 +87,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 foreach (var (method, parameters) in methodQueriesAndParameters)
                 {
                     // Write the HTTP methods
-                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl, headerVariableNames);
                 }
             }
             else
@@ -89,7 +95,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 // Write the HTTP methods without query parameters
                 foreach (var method in httpMethods)
                 {
-                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl, headerVariableNames);
                 }
             }
 
@@ -194,6 +200,49 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     }
 
     /// <summary>
+    /// Declares a variable for each header used by the given methods.
+    /// </summary>
+    /// <returns>The variable name of each header, keyed by its case insensitive wire name.</returns>
+    private static Dictionary<string, string> WriteHeaderParameters(CodeMethod[] httpMethods, IEnumerable<string> reservedVariableNames, LanguageWriter writer)
+    {
+        var usedVariableNames = reservedVariableNames.ToHashSet(StringComparer.Ordinal);
+        var headerVariableNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in httpMethods.SelectMany(GetHeaderParameters).OrderBy(static header => header.SerializationName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (headerVariableNames.ContainsKey(header.SerializationName))
+                continue;
+
+            var variableName = GetUniqueHeaderVariableName(header.SerializationName, usedVariableNames);
+            headerVariableNames.Add(header.SerializationName, variableName);
+            writer.WriteLine($"# {HttpConventionService.RemoveInvalidDescriptionCharacters(header.Documentation.DescriptionTemplate)}");
+            writer.WriteLine($"@{variableName} = ");
+            writer.WriteLine();
+        }
+
+        return headerVariableNames;
+    }
+
+    private static IEnumerable<CodeParameter> GetHeaderParameters(CodeMethod method) =>
+        method.Parameters
+            .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Headers))
+            .OrderBy(static parameter => parameter.SerializationName, StringComparer.OrdinalIgnoreCase);
+
+    private static string GetUniqueHeaderVariableName(string headerName, HashSet<string> usedVariableNames)
+    {
+        var name = headerName.SanitizeParameterNameForCodeSymbols().ToFirstCharacterLowerCase();
+        // a name made of punctuation only has nothing left once sanitized
+        if (string.IsNullOrEmpty(name))
+            name = "header";
+
+        // other parameters and headers must keep their own value
+        var candidate = name;
+        for (var suffix = 1; !usedVariableNames.Add(candidate); suffix++)
+            candidate = suffix == 1 ? $"{name}Header" : $"{name}Header{suffix}";
+
+        return candidate;
+    }
+
+    /// <summary>
     /// Writes the HTTP parameter property to the writer.
     /// </summary>
     /// <param name="property">The property to write.</param>
@@ -229,7 +278,8 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         CodeProperty[] pathParameters,
         CodeProperty urlTemplateProperty,
         CodeMethod method,
-        string? baseUrl)
+        string? baseUrl,
+        Dictionary<string, string> headerVariableNames)
     {
 
         // Write the method documentation as a comment
@@ -256,6 +306,11 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             && Constants.SchemeTypeMapping.TryGetValue(schemeType.ToString().ToLowerInvariant(), out var mappedSchemeType))
         {
             writer.WriteLine($"Authorization: {{{{{mappedSchemeType}}}}}");
+        }
+
+        foreach (var header in GetHeaderParameters(method))
+        {
+            writer.WriteLine($"{header.SerializationName}: {{{{{headerVariableNames[header.SerializationName]}}}}}");
         }
 
         // Write the request body if present
