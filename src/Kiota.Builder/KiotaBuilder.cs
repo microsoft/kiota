@@ -1886,8 +1886,9 @@ public partial class KiotaBuilder
             .Where(p => p.In == ParameterLocation.Header && !operationParameters.Any(o => string.Equals(o.Name, p.Name, StringComparison.OrdinalIgnoreCase)));
         foreach (var parameter in pathItemParameters.Concat(operationParameters))
         {
-            // names which are not valid HTTP tokens are skipped as they would corrupt the request
-            if (!parameter.Required || parameter.Name is not { Length: > 0 } name || ReservedHeaderParameterNames.Contains(name) || !name.All(IsHttpTokenCharacter))
+            // names which are not valid HTTP tokens are skipped as they would corrupt the request,
+            // and so are names starting with #, which .http files read as a comment or a request separator
+            if (!parameter.Required || parameter.Name is not { Length: > 0 } name || ReservedHeaderParameterNames.Contains(name) || !name.All(IsHttpTokenCharacter) || name.StartsWith('#'))
                 continue;
             method.AddParameter(new CodeParameter
             {
