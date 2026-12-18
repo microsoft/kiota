@@ -456,8 +456,9 @@ public class ExtensionResponseSemanticsStaticTemplate
             return false;
         }
 
-        // Reject Windows drive-qualified paths (e.g. C:\..., C:foo).
-        if (normalized.Length >= 2 && normalized[1] == ':')
+        // A colon in the first segment can qualify a drive or scheme even when absolute URI parsing fails.
+        var firstDelimiter = normalized.AsSpan().IndexOfAny(':', '/');
+        if (firstDelimiter >= 0 && normalized[firstDelimiter] == ':')
         {
             return false;
         }

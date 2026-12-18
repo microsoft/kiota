@@ -244,7 +244,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         );
 
         // Write the HTTP operation (e.g., GET, POST, PATCH, etc.)
-        writer.WriteLine($"{method.Name.ToUpperInvariant()} {url} {Constants.HttpVersion}");
+        writer.WriteLine($"{method.Name.ToUpperInvariant()} {EncodeUrlLineEndings(url)} {Constants.HttpVersion}");
 
         var authenticationMethod = requestBuilderClass
             .Properties
@@ -265,6 +265,14 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         writer.WriteLine("###");
         writer.WriteLine();
     }
+
+    internal static string EncodeUrlLineEndings(string url) =>
+        url.Replace("\r", "%0D", StringComparison.Ordinal)
+           .Replace("\n", "%0A", StringComparison.Ordinal)
+           .Replace("\f", "%0C", StringComparison.Ordinal)
+           .Replace("\u0085", "%C2%85", StringComparison.Ordinal)
+           .Replace("\u2028", "%E2%80%A8", StringComparison.Ordinal)
+           .Replace("\u2029", "%E2%80%A9", StringComparison.Ordinal);
 
     /// <summary>
     /// Retrieves all the HTTP methods of kind RequestExecutor for the given request builder class.
@@ -364,8 +372,9 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         // Use the provided baseUrl or default to "http://localhost/"
         baseUrl ??= Constants.LocalHostUrl;
 
-        // unquote the urlTemplate string and replace the {+baseurl} with the actual base url string
-        urlTemplateString = urlTemplateString.Trim('"').Replace("{+baseurl}", baseUrl, StringComparison.InvariantCultureIgnoreCase);
+        // Encode before URI construction, which trims trailing CR and LF.
+        urlTemplateString = EncodeUrlLineEndings(urlTemplateString.Trim('"'))
+            .Replace("{+baseurl}", baseUrl, StringComparison.InvariantCultureIgnoreCase);
 
         // Build RequestInformation using the URL
         var requestInformation = new RequestInformation()
