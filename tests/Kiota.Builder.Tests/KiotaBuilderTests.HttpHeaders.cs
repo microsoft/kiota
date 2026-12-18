@@ -58,6 +58,14 @@ paths:
           in: header
           required: true
           schema: { type: string }
+        - name: "#Trace"
+          in: header
+          required: true
+          schema: { type: string }
+        - name: "###"
+          in: header
+          required: true
+          schema: { type: string }
         - name: "X-Bad\r\nHeader"
           in: header
           required: true
