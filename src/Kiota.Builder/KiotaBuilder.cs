@@ -1737,9 +1737,9 @@ public partial class KiotaBuilder
             property.Items is { } items &&
             IsBinaryFile(items);
 
-        // Binary property defaults cannot be emitted as byte-array initializers, including on read-only properties.
+        // C# cannot assign string defaults to byte arrays or TimeSpan, including for read-only properties.
         if (properties.Any(property => property.Default is not null &&
-            GetPrimitiveType(property) is { Name: "binary" or "base64" or "base64url" }))
+            GetPrimitiveType(property) is { Name: "binary" or "base64" or "base64url" or "TimeSpan" }))
             return false;
 
         return properties.Any(property => !property.ReadOnly && IsBinaryFileCollection(property)) &&

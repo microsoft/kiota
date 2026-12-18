@@ -119,7 +119,8 @@ public sealed partial class KiotaBuilderTests
     [InlineData("\"default\":\"c2VlZA==\",\"readOnly\":true,", "", false, "byte")]
     [InlineData("\"default\":\"c2VlZA\",\"readOnly\":true,", "", false, "base64url")]
     [InlineData("", "\"default\":[\"seed\"],", false, "binary")]
-    public async Task KeepsMultipartBodyFallbackForBinaryPropertyDefaultsAsync(string scalarDefault, string collectionDefault, bool omitScalarType, string scalarFormat)
+    [InlineData("\"default\":\"PT1H\",\"readOnly\":true,", "", false, "duration")]
+    public async Task KeepsMultipartBodyFallbackForUnsupportedPropertyDefaultsAsync(string scalarDefault, string collectionDefault, bool omitScalarType, string scalarFormat)
     {
         var description = """
         {
