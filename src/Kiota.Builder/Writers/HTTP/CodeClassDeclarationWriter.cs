@@ -57,6 +57,13 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             // Write path parameters
             WritePathParameters(pathParameters, writer);
 
+            // Write header parameters
+            var reservedVariableNames = queryParameters.Concat(pathParameters)
+                .Select(static property => property.Name.ToFirstCharacterLowerCase())
+                .Concat([Constants.BaseUrlPropertyName, Constants.ApiKeyAuth, Constants.BearerAuth])
+                .ToHashSet(StringComparer.Ordinal);
+            WriteHeaderParameters(httpMethods, reservedVariableNames, writer);
+
             foreach (var method in httpMethods)
             {
                 var builderClassName = requestBuilderClass.Name;
@@ -81,7 +88,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 foreach (var (method, parameters) in methodQueriesAndParameters)
                 {
                     // Write the HTTP methods
-                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [.. parameters], pathParameters, urlTemplateProperty, method, baseUrl, reservedVariableNames);
                 }
             }
             else
@@ -89,7 +96,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
                 // Write the HTTP methods without query parameters
                 foreach (var method in httpMethods)
                 {
-                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl);
+                    WriteHttpMethods(requestBuilderClass, writer, [], pathParameters, urlTemplateProperty, method, baseUrl, reservedVariableNames);
                 }
             }
 
@@ -194,6 +201,31 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
     }
 
     /// <summary>
+    /// Declares a variable for each header parameter used by the given methods.
+    /// </summary>
+    private static void WriteHeaderParameters(CodeMethod[] httpMethods, HashSet<string> reservedVariableNames, LanguageWriter writer)
+    {
+        foreach (var group in httpMethods.SelectMany(GetHeaderParameters).GroupBy(header => GetHeaderVariableName(header, reservedVariableNames), StringComparer.Ordinal))
+        {
+            writer.WriteLine($"# {HttpConventionService.RemoveInvalidDescriptionCharacters(group.First().Documentation.DescriptionTemplate)}");
+            writer.WriteLine($"@{group.Key} = ");
+            writer.WriteLine();
+        }
+    }
+
+    private static IEnumerable<CodeParameter> GetHeaderParameters(CodeMethod method) =>
+        method.Parameters
+            .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Headers))
+            .OrderBy(static parameter => parameter.SerializationName, StringComparer.OrdinalIgnoreCase);
+
+    private static string GetHeaderVariableName(CodeParameter header, HashSet<string> reservedVariableNames)
+    {
+        var name = header.SerializationName.SanitizeParameterNameForCodeSymbols().ToFirstCharacterLowerCase();
+        // a path or query parameter with the same name must keep its own value
+        return reservedVariableNames.Contains(name) ? $"{name}Header" : name;
+    }
+
+    /// <summary>
     /// Writes the HTTP parameter property to the writer.
     /// </summary>
     /// <param name="property">The property to write.</param>
@@ -229,7 +261,8 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
         CodeProperty[] pathParameters,
         CodeProperty urlTemplateProperty,
         CodeMethod method,
-        string? baseUrl)
+        string? baseUrl,
+        HashSet<string> reservedVariableNames)
     {
 
         // Write the method documentation as a comment
@@ -256,6 +289,11 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
             && Constants.SchemeTypeMapping.TryGetValue(schemeType.ToString().ToLowerInvariant(), out var mappedSchemeType))
         {
             writer.WriteLine($"Authorization: {{{{{mappedSchemeType}}}}}");
+        }
+
+        foreach (var header in GetHeaderParameters(method))
+        {
+            writer.WriteLine($"{header.SerializationName}: {{{{{GetHeaderVariableName(header, reservedVariableNames)}}}}}");
         }
 
         // Write the request body if present

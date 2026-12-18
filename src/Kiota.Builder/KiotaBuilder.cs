@@ -1617,6 +1617,8 @@ public partial class KiotaBuilder
             AddErrorMappingsForExecutorMethod(currentNode, operation, executorMethod);
             AddRequestConfigurationProperties(parameterClass, requestConfigClass);
             AddRequestBuilderMethodParameters(currentNode, operationType, operation, requestConfigClass, executorMethod);
+            if (config.Language == GenerationLanguage.HTTP)
+                AddRequiredHeaderParameters(currentNode, operation, executorMethod);
             parentClass.AddMethod(executorMethod);
 
             var cancellationParam = new CodeParameter
@@ -1874,6 +1876,34 @@ public partial class KiotaBuilder
             },
         });
     }
+    // These header parameters are ignored per the OpenAPI specification.
+    private static readonly HashSet<string> ReservedHeaderParameterNames = new(["Accept", "Authorization", "Content-Type"], StringComparer.OrdinalIgnoreCase);
+    private static void AddRequiredHeaderParameters(OpenApiUrlTreeNode currentNode, OpenApiOperation operation, CodeMethod method)
+    {
+        var operationParameters = (operation.Parameters ?? Enumerable.Empty<IOpenApiParameter>()).Where(static p => p.In == ParameterLocation.Header).ToArray();
+        // operation level parameters override path level ones, header names are case insensitive
+        var pathItemParameters = (currentNode.PathItems[Constants.DefaultOpenApiLabel].Parameters ?? Enumerable.Empty<IOpenApiParameter>())
+            .Where(p => p.In == ParameterLocation.Header && !operationParameters.Any(o => string.Equals(o.Name, p.Name, StringComparison.OrdinalIgnoreCase)));
+        foreach (var parameter in pathItemParameters.Concat(operationParameters))
+        {
+            // names which are not valid HTTP tokens are skipped as they would corrupt the request
+            if (!parameter.Required || parameter.Name is not { Length: > 0 } name || ReservedHeaderParameterNames.Contains(name) || !name.All(IsHttpTokenCharacter))
+                continue;
+            method.AddParameter(new CodeParameter
+            {
+                Name = $"header-{name}",
+                SerializationName = name,
+                Kind = CodeParameterKind.Headers,
+                Optional = false,
+                Type = new CodeType { Name = "string", IsExternal = true },
+                Documentation = new()
+                {
+                    DescriptionTemplate = parameter.Description.CleanupDescription(),
+                },
+            });
+        }
+    }
+    private static bool IsHttpTokenCharacter(char c) => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c, StringComparison.Ordinal);
     private string GetModelsNamespaceNameFromReferenceId(string? referenceId)
     {
         if (string.IsNullOrEmpty(referenceId)) return string.Empty;
