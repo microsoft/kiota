@@ -963,13 +963,15 @@ components:
                           default: "bar"
                     cat:
                       type: object
+                      required: [type]
                       properties:
-                        type: { type: string }
+                        type: { type: string, pattern: '^cat$' }
                         meows: { type: boolean }
                     dog:
                       type: object
+                      required: [type]
                       properties:
-                        type: { type: string }
+                        type: { type: string, pattern: '^dog$' }
                         barks: { type: boolean }
                 """, cancellationToken);
             var configuration = new GenerationConfiguration

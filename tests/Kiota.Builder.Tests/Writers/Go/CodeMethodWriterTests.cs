@@ -2402,8 +2402,10 @@ public sealed class CodeMethodWriterTests : IDisposable
         var result = tw.ToString();
         Assert.Contains($"return New{parentClass.Name.ToFirstCharacterUpperCase()}", result);
     }
-    [Fact]
-    public void DoesNotWriteConstructorWithDefaultFromComposedType()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OmitsComposedConstructorDefaultAndEscapesStringDefault(bool useInterface)
     {
         setup();
         method.Kind = CodeMethodKind.Constructor;
@@ -2422,12 +2424,24 @@ public sealed class CodeMethodWriterTests : IDisposable
                 DiscriminatorPropertyName = "@odata.type",
             },
         }).First();
+        CodeElement typeDefinition = useInterface ? root.AddInterface(new CodeInterface
+        {
+            Name = "UnionTypeWrapperable",
+            Kind = CodeInterfaceKind.Model,
+            OriginalClass = unionTypeWrapper,
+        }).First() : unionTypeWrapper;
         parentClass.AddProperty(new CodeProperty
         {
             Name = propName,
             DefaultValue = defaultValue,
             Kind = CodePropertyKind.Custom,
-            Type = new CodeType { TypeDefinition = unionTypeWrapper }
+            Type = new CodeType { TypeDefinition = typeDefinition }
+        }, new CodeProperty
+        {
+            Name = "label",
+            DefaultValue = "\"A \"quoted\" label\\path\r\nnext\tcolumn\"",
+            Kind = CodePropertyKind.Custom,
+            Type = new CodeType { Name = "string" },
         });
         var sType = new CodeType
         {
@@ -2442,8 +2456,10 @@ public sealed class CodeMethodWriterTests : IDisposable
 
         writer.Write(method);
         var result = tw.ToString();
-        Assert.Contains(parentClass.Name.ToFirstCharacterUpperCase(), result);
-        Assert.DoesNotContain(defaultValue, result);//ensure the composed type is not referenced
+        Assert.DoesNotContain(defaultValue, result);
+        Assert.DoesNotContain("m.SetSize(", result);
+        Assert.Contains("labelValue := \"A \\\"quoted\\\" label\\\\path\\r\\nnext\\tcolumn\"", result);
+        Assert.Contains("m.SetLabel(&labelValue)", result);
     }
     [Fact]
     public void WritesRawUrlConstructor()
