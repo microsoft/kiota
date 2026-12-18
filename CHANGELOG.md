@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- C#: generated `if` statements now include a space after the keyword and wrap single-statement bodies in braces.
 - Fixed newline encoding in `.http` URLs.
 
 ## [1.40.0] - 2026-12-16
