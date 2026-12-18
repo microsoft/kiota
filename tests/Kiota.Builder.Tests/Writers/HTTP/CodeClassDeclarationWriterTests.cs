@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Kiota.Builder.CodeDOM;
 using Kiota.Builder.Configuration;
@@ -374,5 +375,36 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
 
         Assert.Contains("@idHeader = ", result, StringComparison.Ordinal);
         Assert.Contains("Id: {{idHeader}}", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WritesADistinctNonEmptyVariableForEachHeader()
+    {
+        var builder = new CodeClass { Name = "Posts", Kind = CodeClassKind.RequestBuilder };
+        builder.AddProperty(
+            new CodeProperty { Name = "urlTemplate", Kind = CodePropertyKind.UrlTemplate, DefaultValue = "\"{+baseurl}/posts/{id}/{idHeader}\"", Type = new CodeType { Name = "string" } },
+            new CodeProperty { Name = "id", Kind = CodePropertyKind.PathParameters, Type = new CodeType { Name = "string" } },
+            new CodeProperty { Name = "idHeader", Kind = CodePropertyKind.PathParameters, Type = new CodeType { Name = "string" } });
+        var method = new CodeMethod { Name = "get", Kind = CodeMethodKind.RequestExecutor, ReturnType = new CodeType { Name = "void" } };
+        foreach (var header in new[] { "Id", "X-Id", "X.Id", "!", "---" })
+            method.AddParameter(new CodeParameter { Name = $"header-{header}", SerializationName = header, Kind = CodeParameterKind.Headers, Type = new CodeType { Name = "string" } });
+        builder.AddMethod(method);
+
+        writer.Write(builder.StartBlock);
+        var lines = tw.ToString().ReplaceLineEndings("\n").Split('\n');
+
+        var variables = new List<string>();
+        foreach (var header in new[] { "Id", "X-Id", "X.Id", "!", "---" })
+        {
+            var line = Assert.Single(lines, l => l.StartsWith($"{header}: ", StringComparison.Ordinal));
+            var variable = line[(header.Length + 2)..].Trim('{', '}');
+            Assert.NotEmpty(variable);
+            Assert.Contains($"@{variable} = ", lines);
+            variables.Add(variable);
+        }
+
+        Assert.Equal(variables.Count, variables.Distinct(StringComparer.Ordinal).Count());
+        Assert.DoesNotContain("id", variables);
+        Assert.DoesNotContain("idHeader", variables);
     }
 }
