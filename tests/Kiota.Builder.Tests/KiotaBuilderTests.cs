@@ -910,6 +910,110 @@ components:
             Assert.Equal(2, returnTypeDefinition.Properties.Count());
         }
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeneratesGoUnionPropertiesWithConsistentTypesAsync(bool usesBackingStore)
+    {
+        var output = Directory.CreateTempSubdirectory();
+        try
+        {
+            var description = Path.Combine(output.FullName, "openapi.yaml");
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await File.WriteAllTextAsync(description, """
+                openapi: 3.0.3
+                info:
+                  title: Example API
+                  version: 1.0.0
+                paths:
+                  /things:
+                    get:
+                      responses:
+                        '200':
+                          description: OK
+                          content:
+                            application/json:
+                              schema:
+                                $ref: '#/components/schemas/envelope'
+                components:
+                  schemas:
+                    envelope:
+                      type: object
+                      properties:
+                        included:
+                          type: array
+                          items:
+                            oneOf:
+                              - $ref: '#/components/schemas/cat'
+                              - $ref: '#/components/schemas/dog'
+                            discriminator:
+                              propertyName: type
+                              mapping:
+                                cat: '#/components/schemas/cat'
+                                dog: '#/components/schemas/dog'
+                        size:
+                          default: "foo"
+                          oneOf:
+                            - type: string
+                            - type: array
+                              items:
+                                type: string
+                        label:
+                          type: string
+                          default: "bar"
+                    cat:
+                      type: object
+                      required: [type]
+                      properties:
+                        type: { type: string, pattern: '^cat$' }
+                        meows: { type: boolean }
+                    dog:
+                      type: object
+                      required: [type]
+                      properties:
+                        type: { type: string, pattern: '^dog$' }
+                        barks: { type: boolean }
+                """, cancellationToken);
+            var configuration = new GenerationConfiguration
+            {
+                Language = GenerationLanguage.Go,
+                ClientNamespaceName = "example.com/repro/client",
+                OpenAPIFilePath = description,
+                OutputPath = Path.Combine(output.FullName, "client"),
+                UsesBackingStore = usesBackingStore,
+            };
+            var builder = new KiotaBuilder(new Mock<ILogger<KiotaBuilder>>().Object, configuration, _httpClient);
+            await builder.GenerateClientAsync(cancellationToken);
+            var model = (await File.ReadAllTextAsync(Path.Combine(configuration.OutputPath, "models", "envelope.go"), cancellationToken)).ReplaceLineEndings("\n");
+            Assert.Contains("func (m *Envelope) GetIncluded() []Envelope_Envelope_includedable {", model);
+            const string setter = "func (m *Envelope) SetIncluded(value []Envelope_Envelope_includedable) {";
+            const string backingStoreWrite = "m.GetBackingStore().Set(\"included\", value)";
+            if (usesBackingStore)
+            {
+                Assert.Contains(setter + "\n\terr := " + backingStoreWrite, model);
+            }
+            else
+            {
+                Assert.Contains(setter + "\n\tm.included = value", model);
+                Assert.DoesNotContain(backingStoreWrite, model);
+            }
+
+            Assert.Contains("res[\"included\"] = func(", model);
+            Assert.Contains("n.GetCollectionOfObjectValues(CreateEnvelope_Envelope_includedFromDiscriminatorValue)", model);
+            Assert.Contains("res := make([]Envelope_Envelope_includedable, len(val))", model);
+            Assert.Contains("res[i] = v.(Envelope_Envelope_includedable)", model);
+            Assert.Contains("m.SetIncluded(res)", model);
+            Assert.Contains("writer.WriteCollectionOfObjectValues(\"included\", cast)", model);
+            Assert.DoesNotContain("Parsable(&temp)", model);
+            Assert.Contains("SetSize(value Envelope_Envelope_sizeable)", model);
+            Assert.DoesNotContain("m.SetSize(&sizeValue)", model);
+            Assert.Contains("m.SetLabel(&labelValue)", model);
+        }
+        finally
+        {
+            output.Delete(true);
+        }
+    }
     [Fact]
     public async Task NamesComponentsInlineSchemasProperlyAsync()
     {
