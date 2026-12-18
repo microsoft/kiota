@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Generate typed C# request bodies for closed flat multipart schemas containing binary file collections and serialize their fields as multipart parts. Single-content bodies with binary or duration property defaults, binary-formatted enums, or composed binary fields retain the `MultipartBody` fallback. Related to [#8080](https://github.com/microsoft/kiota/issues/8080).
 - Fixed newline encoding in `.http` URLs.
 
 ## [1.40.0] - 2026-12-16
