@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Fixed newline encoding in `.http` URLs.
+- Fixed a bug where an optional query parameter was dropped from the generated URL template when a sibling operation on the same path item required a parameter with the same name.
 
 ## [1.40.0] - 2026-12-16
 
