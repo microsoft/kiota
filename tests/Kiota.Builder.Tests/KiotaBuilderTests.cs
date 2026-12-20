@@ -13568,4 +13568,132 @@ components:
         Assert.Equal(KiotaBuilder.UntypedNodeName, rootValueProp.Type.Name);
         Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.Complex, rootValueProp.Type.CollectionKind);
     }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task AllowsCachedModelRecursionThroughWrapperAndCollectionGuardsAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Cached model recursion through wrapper and collection guards
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /nodes:
+                get:
+                  operationId: getMaybeNode
+                  responses:
+                    '200':
+                      description: A node
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/MaybeNode'
+              /node-arrays:
+                get:
+                  operationId: getNodeArray
+                  responses:
+                    '200':
+                      description: Nodes
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/NodeArray'
+            components:
+              schemas:
+                MaybeNode:
+                  {{unionKind}}:
+                    - $ref: '#/components/schemas/Node'
+                    - type: 'null'
+                Node:
+                  type: object
+                  properties:
+                    next:
+                      $ref: '#/components/schemas/MaybeNode'
+                NodeArray:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/TreeNode'
+                TreeNode:
+                  type: object
+                  properties:
+                    children:
+                      $ref: '#/components/schemas/NodeArray'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+
+        var nodeClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Node");
+        var nextProp = Assert.Single(nodeClass.Properties, static x => x.Name == "next");
+        var nextType = Assert.IsType<CodeType>(nextProp.Type);
+        Assert.Same(nodeClass, nextType.TypeDefinition);
+
+        var treeNodeClass = Assert.Single(modelsNS.Classes, static x => x.Name == "TreeNode");
+        var childrenProp = Assert.Single(treeNodeClass.Properties, static x => x.Name == "children");
+        var childrenType = Assert.IsType<CodeType>(childrenProp.Type);
+        Assert.Same(treeNodeClass, childrenType.TypeDefinition);
+        Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.Complex, childrenType.CollectionKind);
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task TerminatesRecursiveAllOfComposedUnionWithoutStackOverflowAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Recursive allOf composed union reproduction
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /values:
+                get:
+                  operationId: getValue
+                  responses:
+                    '200':
+                      description: A value
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/Thing'
+            components:
+              schemas:
+                Value:
+                  {{unionKind}}:
+                    - type: integer
+                    - allOf:
+                        - $ref: '#/components/schemas/Value'
+                Thing:
+                  type: object
+                  properties:
+                    value:
+                      $ref: '#/components/schemas/Value'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+        var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
+        var valueProp = Assert.Single(thingClass.Properties, static x => x.Name == "value");
+        var composedType = Assert.IsAssignableFrom<CodeComposedTypeBase>(valueProp.Type);
+        Assert.Contains(composedType.Types, static x => x.Name == "integer");
+        Assert.Contains(composedType.Types, static x => x.Name == KiotaBuilder.UntypedNodeName);
+    }
 }

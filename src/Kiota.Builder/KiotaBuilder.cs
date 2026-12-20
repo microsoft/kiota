@@ -2003,6 +2003,20 @@ public partial class KiotaBuilder
     }
     private CodeTypeBase CreateComposedModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, string suffixForInlineSchema, CodeNamespace codeNamespace, bool isRequestBody, string typeNameForInlineSchema)
     {
+        var trackingKey = GetCycleTrackingKey(schema);
+        if (!activeCollectionOrWrapperSchemas.Value!.Add(trackingKey))
+            return new CodeType { Name = UntypedNodeName, IsExternal = true };
+        try
+        {
+            return CreateComposedModelDeclarationInternal(currentNode, schema, operation, suffixForInlineSchema, codeNamespace, isRequestBody, typeNameForInlineSchema);
+        }
+        finally
+        {
+            activeCollectionOrWrapperSchemas.Value.Remove(trackingKey);
+        }
+    }
+    private CodeTypeBase CreateComposedModelDeclarationInternal(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, string suffixForInlineSchema, CodeNamespace codeNamespace, bool isRequestBody, string typeNameForInlineSchema)
+    {
         var typeName = string.IsNullOrEmpty(typeNameForInlineSchema) ? currentNode.GetClassName(config.StructuredMimeTypes, operation: operation, suffix: suffixForInlineSchema, schema: schema, requestBody: isRequestBody).CleanupSymbolName() : typeNameForInlineSchema;
         var typesCount = schema.AnyOf?.Count ?? schema.OneOf?.Count ?? 0;
         // ASP.NET Core 10 emits nullable reference types as either an anyOf or a oneOf with a single
@@ -2432,6 +2446,12 @@ public partial class KiotaBuilder
             && schema.OneOf is not { Count: > 0 }
             && schema.AllOf is not { Count: > 0 };
     }
+    private static CodeType? GetSpecializedStringFormatType(IOpenApiSchema source) =>
+        !string.IsNullOrEmpty(source.Format) &&
+        GetPrimitiveType(new OpenApiSchema { Type = source.Type ?? JsonSchemaType.String, Format = source.Format }) is { } primitive &&
+        !string.Equals(primitive.Name, "string", StringComparison.OrdinalIgnoreCase)
+            ? primitive
+            : null;
     private bool TryResolveAllOfSingleRefMember(OpenApiUrlTreeNode currentNode, IOpenApiSchema currentSchema, OpenApiOperation? operation, CodeNamespace codeNamespace, bool isRequestBody, out IEnumerable<CodeType> resolvedTypes)
     {
         resolvedTypes = [];
@@ -2466,16 +2486,8 @@ public partial class KiotaBuilder
             return false;
         if (!string.IsNullOrEmpty(currentSchema.Format) && !candidateIsEnum)
             return false;
-        CodeType? specializedFormatType = GetSpecializedStringFormatType(currentSchema);
-        if (scalarSiblings is not null)
-            foreach (var sibling in scalarSiblings)
-                specializedFormatType ??= GetSpecializedStringFormatType(sibling);
-        static CodeType? GetSpecializedStringFormatType(IOpenApiSchema source) =>
-            !string.IsNullOrEmpty(source.Format) &&
-            GetPrimitiveType(new OpenApiSchema { Type = source.Type ?? JsonSchemaType.String, Format = source.Format }) is { } primitive &&
-            !string.Equals(primitive.Name, "string", StringComparison.OrdinalIgnoreCase)
-                ? primitive
-                : null;
+        var specializedFormatType = GetSpecializedStringFormatType(currentSchema) ??
+            scalarSiblings?.Select(GetSpecializedStringFormatType).FirstOrDefault(static x => x is not null);
         if (specializedFormatType is not null)
         {
             resolvedTypes = [specializedFormatType];
@@ -2652,6 +2664,19 @@ public partial class KiotaBuilder
                     descriptionSource.Description) ?? string.Empty;
     }
     private CodeClass AddModelClass(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, string declarationName, CodeNamespace currentNamespace, OpenApiOperation? currentOperation, CodeClass? inheritsFrom = null)
+    {
+        var previousActiveSchemas = activeCollectionOrWrapperSchemas.Value ?? [];
+        activeCollectionOrWrapperSchemas.Value = [];
+        try
+        {
+            return AddModelClassInternal(currentNode, schema, declarationName, currentNamespace, currentOperation, inheritsFrom);
+        }
+        finally
+        {
+            activeCollectionOrWrapperSchemas.Value = previousActiveSchemas;
+        }
+    }
+    private CodeClass AddModelClassInternal(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, string declarationName, CodeNamespace currentNamespace, OpenApiOperation? currentOperation, CodeClass? inheritsFrom = null)
     {
         if (inheritsFrom == null && schema.AllOf?.OfType<OpenApiSchemaReference>().ToArray() is { Length: 1 } referencedSchemas)
         {// any non-reference would be the current class in some description styles
