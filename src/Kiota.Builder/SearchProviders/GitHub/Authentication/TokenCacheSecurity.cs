@@ -84,21 +84,21 @@ internal static class TokenCacheSecurity
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
                 if (OperatingSystem.IsWindows())
-                    throw UnsafeStorage();
+                    throw UnsafeStorage(current);
                 ValidateUnixLinkOwner(current);
                 var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: false) ??
-                    throw UnsafeStorage();
+                    throw UnsafeStorage(current);
                 if (!target.Exists)
-                    throw UnsafeStorage();
+                    throw UnsafeStorage(target.FullName);
                 pending.Push(Path.TrimEndingDirectorySeparator(target.FullName));
                 continue;
             }
             if ((attributes & FileAttributes.Directory) == 0)
-                throw UnsafeStorage();
+                throw UnsafeStorage(current);
             if (OperatingSystem.IsWindows())
-                ValidateWindows(new DirectoryInfo(current).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), false);
+                ValidateWindows(current, new DirectoryInfo(current).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), false);
             else
-                ValidateUnixAncestor(GetUnixStatusWithAcl(current, false));
+                ValidateUnixAncestor(current, GetUnixStatusWithAcl(current, false));
         }
     }
 
@@ -107,10 +107,10 @@ internal static class TokenCacheSecurity
         var status = GetUnixStatus(path);
         var effectiveUserId = EffectiveUserId.Value;
         if ((status.Mode & 0xF000) != 0xA000 || status.UserId != effectiveUserId && status.UserId != 0)
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
     }
 
-    private static void ValidateUnixAncestor(UnixStatus status)
+    private static void ValidateUnixAncestor(string path, UnixStatus status)
     {
         var permissions = status.Mode & 0xFFF;
         var effectiveUserId = EffectiveUserId.Value;
@@ -121,7 +121,7 @@ internal static class TokenCacheSecurity
             (status.Mode & 0xF000) != 0x4000 ||
             (permissions & privilegedBits) != 0 ||
             (permissions & groupOrOtherWrite) != 0 && (permissions & stickyBit) == 0)
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
     }
 
     internal static bool EnsureDirectory(string path, bool privateDirectory, bool createIfMissing = true)
@@ -142,7 +142,7 @@ internal static class TokenCacheSecurity
                 return false;
             }
             if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-                throw UnsafeStorage();
+                throw UnsafeStorage(path);
         }
         if (OperatingSystem.IsWindows())
         {
@@ -155,19 +155,19 @@ internal static class TokenCacheSecurity
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                 new DirectoryInfo(path).Create(security);
             }
-            ValidateWindows(new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateDirectory);
+            ValidateWindows(path, new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateDirectory);
         }
         else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             if (createIfMissing)
                 Directory.CreateDirectory(path, DirectoryMode);
-            ValidateUnix(GetUnixStatusWithAcl(path, privateDirectory), true, privateDirectory);
+            ValidateUnix(path, GetUnixStatusWithAcl(path, privateDirectory), true, privateDirectory);
         }
         else
             throw new PlatformNotSupportedException("Private credential storage is not supported on this platform.");
 
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
         return true;
     }
 
@@ -175,11 +175,11 @@ internal static class TokenCacheSecurity
     {
         var attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
         if (OperatingSystem.IsWindows())
-            ValidateWindows(new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
+            ValidateWindows(path, new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), privateFile, false);
         else
-            ValidateUnix(GetUnixStatusWithAcl(path, privateFile), false, privateFile);
+            ValidateUnix(path, GetUnixStatusWithAcl(path, privateFile), false, privateFile);
     }
 
     internal static FileStream CreateFile(string path)
@@ -207,7 +207,7 @@ internal static class TokenCacheSecurity
             if (OperatingSystem.IsMacOS())
             {
                 ClearMacAcl(stream.SafeFileHandle);
-                ValidateUnix(GetUnixStatus(stream.SafeFileHandle), false, true);
+                ValidateUnix(path, GetUnixStatus(path, stream.SafeFileHandle), false, true);
             }
             return stream;
         }
@@ -226,7 +226,7 @@ internal static class TokenCacheSecurity
             var stream = new FileStream(path, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                ValidateWindows(stream.GetAccessControl(), privateFile, false);
+                ValidateWindows(path, stream.GetAccessControl(), privateFile, false);
                 return stream;
             }
             catch
@@ -245,7 +245,7 @@ internal static class TokenCacheSecurity
         var handle = new SafeFileHandle((IntPtr)descriptor, true);
         try
         {
-            ValidateUnix(GetUnixStatus(handle, privateFile), false, privateFile);
+            ValidateUnix(path, GetUnixStatus(path, handle, privateFile), false, privateFile);
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -255,7 +255,7 @@ internal static class TokenCacheSecurity
         }
     }
 
-    private static void ValidateUnix(UnixStatus status, bool directory, bool privateEntry)
+    private static void ValidateUnix(string path, UnixStatus status, bool directory, bool privateEntry)
     {
         var expectedType = directory ? 0x4000 : 0x8000;
         var permissions = status.Mode & 0xFFF;
@@ -264,7 +264,7 @@ internal static class TokenCacheSecurity
             (!directory && status.LinkCount != 1) ||
             (privateEntry && permissions != (int)(directory ? DirectoryMode : FileMode)) ||
             (!privateEntry && (permissions & 0xC12) != 0))
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
     }
 
     [SupportedOSPlatform("windows")]
@@ -278,12 +278,12 @@ internal static class TokenCacheSecurity
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ValidateWindows(FileSystemSecurity security, bool privateEntry, bool directory = true)
+    private static void ValidateWindows(string path, FileSystemSecurity security, bool privateEntry, bool directory = true)
     {
         var owner = (SecurityIdentifier?)security.GetOwner(typeof(SecurityIdentifier));
         if (owner is null || (!CurrentUser.Equals(owner) &&
             (privateEntry || !IsTrustedWindowsIdentity(owner))))
-            throw UnsafeStorage();
+            throw UnsafeStorage(path);
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType != AccessControlType.Allow ||
@@ -295,7 +295,10 @@ internal static class TokenCacheSecurity
                 (FileSystemRights.Write & ~(directory ? FileSystemRights.CreateDirectories : 0)) | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
             if ((rule.FileSystemRights & prohibited) != 0)
-                throw UnsafeStorage();
+            {
+                string details = $"AccessRule for identity \"{rule.IdentityReference.Value}\" with AccessControlType=\"{rule.AccessControlType}\" grants FileSystemRights=\"{rule.FileSystemRights}\", which contains prohibited rights \"{prohibited}\".";
+                throw UnsafeStorage(path, details);
+            }
         }
     }
 
@@ -306,7 +309,15 @@ internal static class TokenCacheSecurity
         // Windows volume roots can be owned by the Windows Modules Installer service.
         identity.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
-    private static IOException UnsafeStorage() => new("The credential cache has unsafe ownership, permissions, or links. Use a private per-user application-data directory and sign in again.");
+    private static IOException UnsafeStorage(string path, string? details = null)
+    {
+        string error = $"The credential cache in \"{path}\" has unsafe ownership, permissions, or links. Use a private per-user application-data directory and sign in again.";
+        if (!string.IsNullOrEmpty(details))
+        {
+            error += Environment.NewLine + $"Details: {details}";
+        }
+        return new(error);
+    }
 
     private readonly record struct UnixStatus(uint UserId, int Mode, uint LinkCount);
 
@@ -316,7 +327,7 @@ internal static class TokenCacheSecurity
     {
         var status = GetUnixStatus(path);
         if (OperatingSystem.IsMacOS())
-            ValidateMacAcl(MacGetAcl(path, 0x100), privateEntry);
+            ValidateMacAcl(path, MacGetAcl(path, 0x100), privateEntry);
         return status;
     }
 
@@ -335,7 +346,7 @@ internal static class TokenCacheSecurity
         throw new PlatformNotSupportedException();
     }
 
-    private static UnixStatus GetUnixStatus(SafeFileHandle handle, bool privateEntry = true)
+    private static UnixStatus GetUnixStatus(string path, SafeFileHandle handle, bool privateEntry = true)
     {
         if (OperatingSystem.IsLinux())
             return GetLinuxStatus(handle.DangerousGetHandle().ToInt32(), string.Empty, 0x1000);
@@ -343,11 +354,11 @@ internal static class TokenCacheSecurity
             MacFStat64(handle, out var status) : MacFStat(handle, out status);
         if (result != 0)
             throw new IOException("Unable to validate the opened credential cache.", new Win32Exception(Marshal.GetLastPInvokeError()));
-        ValidateMacAcl(MacGetFdAcl(handle, 0x100), privateEntry);
+        ValidateMacAcl(path, MacGetFdAcl(handle, 0x100), privateEntry);
         return new(status.UserId, status.Mode, status.LinkCount);
     }
 
-    private static void ValidateMacAcl(IntPtr acl, bool privateEntry)
+    private static void ValidateMacAcl(string path, IntPtr acl, bool privateEntry)
     {
         if (acl == IntPtr.Zero)
         {
@@ -364,14 +375,14 @@ internal static class TokenCacheSecurity
             {
                 entryId = -1;
                 if (MacGetAclTag(entry, out var tag) != 0 || tag is not (1 or 2))
-                    throw UnsafeStorage();
+                    throw UnsafeStorage(path);
                 if (tag == 1)
                 {
                     // HTTP caches permit read-only grants; credentials reject every additional grant.
                     const ulong readOnlyPermissions = (1UL << 1) | (1UL << 7) | (1UL << 9) | (1UL << 11) | (1UL << 20);
                     if (privateEntry || MacGetAclPermissions(entry, out var permissions) != 0 ||
                         (permissions & ~readOnlyPermissions) != 0)
-                        throw UnsafeStorage();
+                        throw UnsafeStorage(path);
                 }
             }
             if (result != -1 || Marshal.GetLastPInvokeError() != 22)
