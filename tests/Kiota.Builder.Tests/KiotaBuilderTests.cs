@@ -13424,6 +13424,12 @@ components:
                 Outcome:
                   type: string
                   enum: [pass, fail]
+                EmailDecision:
+                  type: string
+                  enum: [allow, block]
+                UuidDecision:
+                  type: string
+                  enum: [always, never]
                 MixedArray:
                   type: array
                   items:
@@ -13450,6 +13456,20 @@ components:
                         - allOf:
                             - $ref: '#/components/schemas/Outcome'
                             - description: Outcome value
+                    statusWithEmailFormat:
+                      {{unionKind}}:
+                        - type: integer
+                        - allOf:
+                            - $ref: '#/components/schemas/EmailDecision'
+                            - type: string
+                              format: email
+                    statusWithUuidFormat:
+                      {{unionKind}}:
+                        - type: integer
+                        - allOf:
+                            - $ref: '#/components/schemas/UuidDecision'
+                            - type: string
+                              format: uuid
                     boolOrMixedArray:
                       {{unionKind}}:
                         - type: boolean
@@ -13477,10 +13497,75 @@ components:
             Assert.Equal(expectedEnumName, resolvedEnum.Name);
         }
 
+        var emailProp = Assert.Single(thingClass.Properties, static x => x.Name == "statusWithEmailFormat");
+        var emailComposed = Assert.IsAssignableFrom<CodeComposedTypeBase>(emailProp.Type);
+        Assert.Contains(emailComposed.Types, static x => x.Name == "integer");
+        var emailEnumMember = Assert.Single(emailComposed.Types, static x => x.TypeDefinition is CodeEnum);
+        Assert.Equal("EmailDecision", Assert.IsType<CodeEnum>(emailEnumMember.TypeDefinition).Name);
+
+        var uuidProp = Assert.Single(thingClass.Properties, static x => x.Name == "statusWithUuidFormat");
+        var uuidComposed = Assert.IsAssignableFrom<CodeComposedTypeBase>(uuidProp.Type);
+        Assert.Contains(uuidComposed.Types, static x => x.Name == "integer");
+        Assert.Contains(uuidComposed.Types, static x => x.Name == "Guid");
+
         var mixedArrayProp = Assert.Single(thingClass.Properties, static x => x.Name == "boolOrMixedArray");
         var mixedArrayUnion = Assert.IsAssignableFrom<CodeComposedTypeBase>(mixedArrayProp.Type);
         Assert.Contains(mixedArrayUnion.Types, static x => x.Name == "boolean");
         Assert.Contains(mixedArrayUnion.Types, static x => x.Name == KiotaBuilder.UntypedNodeName);
         Assert.DoesNotContain(mixedArrayUnion.Types, static x => x.Name is "string" or "integer");
+    }
+
+    [Theory]
+    [InlineData("anyOf")]
+    [InlineData("oneOf")]
+    public async Task TerminatesRecursiveNullableCollectionUnionWithoutStackOverflowAsync(string unionKind)
+    {
+        var description = $$"""
+            openapi: 3.1.0
+            info:
+              title: Recursive nullable collection union reproduction
+              version: 1.0.0
+            servers:
+              - url: https://example.invalid
+            paths:
+              /things:
+                get:
+                  operationId: listThings
+                  responses:
+                    '200':
+                      description: A thing
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/Thing'
+            components:
+              schemas:
+                Value:
+                  {{unionKind}}:
+                    - $ref: '#/components/schemas/ValueArray'
+                    - type: 'null'
+                ValueArray:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Value'
+                Thing:
+                  type: object
+                  properties:
+                    rootValue:
+                      $ref: '#/components/schemas/Value'
+            """;
+
+        await using var stream = await GetDocumentStreamAsync(description);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration { ClientClassName = "ReproClient", ClientNamespaceName = "EnumRepro" }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(document);
+
+        var codeModel = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var modelsNS = codeModel.FindNamespaceByName("EnumRepro.models");
+        Assert.NotNull(modelsNS);
+        var thingClass = Assert.Single(modelsNS.Classes, static x => x.Name == "Thing");
+        var rootValueProp = Assert.Single(thingClass.Properties, static x => x.Name == "rootValue");
+        Assert.Equal(KiotaBuilder.UntypedNodeName, rootValueProp.Type.Name);
+        Assert.Equal(CodeTypeBase.CodeTypeCollectionKind.Complex, rootValueProp.Type.CollectionKind);
     }
 }

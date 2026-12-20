@@ -2077,19 +2077,10 @@ public partial class KiotaBuilder
                     && !currentSchema.HasAnyProperty()
                     && !currentSchema.IsEnum()
                     && currentSchema.Items is null
-                    && string.IsNullOrEmpty(currentSchema.Format)
                     && currentSchema.AnyOf is not { Count: > 0 }
                     && currentSchema.OneOf is not { Count: > 0 }
-                    && GetSingleNonNullAllOfReference(currentSchema.AllOf) is { } singleAllOfRef)
+                    && TryResolveAllOfSingleRefMember(currentNode, currentSchema, operation, codeNamespace, isRequestBody, out var resolvedTypes))
                 {
-                    var resolvedType = CreateModelDeclarations(currentNode, singleAllOfRef, operation, codeNamespace, string.Empty, isRequestBody: isRequestBody);
-                    var resolvedTypes = resolvedType switch
-                    {
-                        CodeType singleType => [singleType],
-                        CodeComposedTypeBase composed when composed.IsCollection => [new CodeType { Name = UntypedNodeName, IsExternal = true }],
-                        CodeComposedTypeBase composed => composed.Types.Select(static x => (CodeType)x.Clone()),
-                        _ => Enumerable.Empty<CodeType>(),
-                    };
                     foreach (var memberType in resolvedTypes)
                         if (!unionType.ContainsType(memberType))
                             unionType.AddType(memberType);
@@ -2168,7 +2159,17 @@ public partial class KiotaBuilder
             && (GetSingleNonNullReference(schema.AnyOf, schema.OneOf) ?? GetSingleNonNullReference(schema.OneOf, schema.AnyOf)) is { } innerRef
             && (string.IsNullOrEmpty(schema.Format) || innerRef.IsEnum() || innerRef.IsComposedEnum()))
         {
-            return CreateModelDeclarations(currentNode, innerRef, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody, isViaDiscriminator);
+            var trackingKey = GetCycleTrackingKey(schema);
+            if (!activeCollectionOrWrapperSchemas.Value!.Add(trackingKey))
+                return new CodeType { Name = UntypedNodeName, IsExternal = true };
+            try
+            {
+                return CreateModelDeclarations(currentNode, innerRef, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody, isViaDiscriminator);
+            }
+            finally
+            {
+                activeCollectionOrWrapperSchemas.Value.Remove(trackingKey);
+            }
         }
 
         if (schema.IsInherited())
@@ -2218,7 +2219,19 @@ public partial class KiotaBuilder
             return GetPrimitiveType(schema) ?? new CodeType { Name = UntypedNodeName, IsExternal = true };
         if ((schema.AnyOf is { Count: > 0 } || schema.OneOf is { Count: > 0 } || schema.AllOf is { Count: > 0 }) &&
            (schema.AnyOf?.FirstOrDefault(static x => x.IsSemanticallyMeaningful(true)) ?? schema.OneOf?.FirstOrDefault(static x => x.IsSemanticallyMeaningful(true)) ?? schema.AllOf?.FirstOrDefault(static x => x.IsSemanticallyMeaningful(true))) is { } childSchema) // we have an empty node because of some local override for schema properties and need to unwrap it.
-            return CreateModelDeclarations(currentNode, childSchema, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody);
+        {
+            var trackingKey = GetCycleTrackingKey(schema);
+            if (!activeCollectionOrWrapperSchemas.Value!.Add(trackingKey))
+                return new CodeType { Name = UntypedNodeName, IsExternal = true };
+            try
+            {
+                return CreateModelDeclarations(currentNode, childSchema, operation, parentElement, suffixForInlineSchema, response, typeNameForInlineSchema, isRequestBody);
+            }
+            finally
+            {
+                activeCollectionOrWrapperSchemas.Value.Remove(trackingKey);
+            }
+        }
         // $dynamicRef resolution: when the library couldn't resolve Target (multi-candidate case),
         // walk the dynamic scope outermost-first and resolve against the first frame
         // whose schema or $defs declare a matching $dynamicAnchor (JSON Schema 2020-12 §7.7.2).
@@ -2399,12 +2412,18 @@ public partial class KiotaBuilder
         }
         return candidate is not null && candidate.IsReferencedSchema() ? candidate : null;
     }
-    private static bool IsConstraintFreeSchema(IOpenApiSchema schema)
+    private static readonly ThreadLocal<HashSet<object>> activeCollectionOrWrapperSchemas = new(static () => []);
+    private static object GetCycleTrackingKey(IOpenApiSchema schema) =>
+        schema is OpenApiSchemaReference { Target: { } target }
+            ? target
+            : schema.GetReferenceId() is { Length: > 0 } refId
+                ? refId
+                : schema;
+    private static bool IsConstraintFreeExceptFormat(IOpenApiSchema schema)
     {
         return !schema.HasAnyProperty()
             && schema.Items is null
             && schema.Enum is not { Count: > 0 }
-            && string.IsNullOrEmpty(schema.Format)
             && string.IsNullOrEmpty(schema.GetReferenceId())
             && string.IsNullOrEmpty(schema.DynamicRef)
             && string.IsNullOrEmpty(schema.Discriminator?.PropertyName)
@@ -2413,40 +2432,70 @@ public partial class KiotaBuilder
             && schema.OneOf is not { Count: > 0 }
             && schema.AllOf is not { Count: > 0 };
     }
-    private static IOpenApiSchema? GetSingleNonNullAllOfReference(IList<IOpenApiSchema>? allOf)
+    private bool TryResolveAllOfSingleRefMember(OpenApiUrlTreeNode currentNode, IOpenApiSchema currentSchema, OpenApiOperation? operation, CodeNamespace codeNamespace, bool isRequestBody, out IEnumerable<CodeType> resolvedTypes)
     {
-        if (allOf is not { Count: > 0 })
-            return null;
+        resolvedTypes = [];
+        if (currentSchema.AllOf is not { Count: > 0 })
+            return false;
         IOpenApiSchema? candidate = null;
         List<IOpenApiSchema>? scalarSiblings = null;
-        foreach (var entry in allOf)
+        foreach (var entry in currentSchema.AllOf)
         {
             if (entry.IsNullOnly())
                 continue;
             if (entry.IsReferencedSchema())
             {
                 if (candidate is not null)
-                    return null;
+                    return false;
                 candidate = entry;
                 continue;
             }
-            if (!IsConstraintFreeSchema(entry))
-                return null;
-            if (entry.Type is null)
+            if (!IsConstraintFreeExceptFormat(entry))
+                return false;
+            if (entry.Type is null && string.IsNullOrEmpty(entry.Format))
                 continue; // annotation-only sibling (e.g. description/title)
-            if ((entry.Type & ~JsonSchemaType.Null) is not JsonSchemaType.String)
-                return null;
+            if (entry.Type is not null && (entry.Type & ~JsonSchemaType.Null) is not JsonSchemaType.String)
+                return false;
             scalarSiblings ??= [];
             scalarSiblings.Add(entry);
         }
         if (candidate is null)
-            return null;
-        if (scalarSiblings is null)
-            return candidate;
-        return candidate.IsEnum() || candidate.IsComposedEnum() ? candidate : null;
+            return false;
+        var candidateIsEnum = candidate.IsEnum() || candidate.IsComposedEnum();
+        if (scalarSiblings is not null && !candidateIsEnum)
+            return false;
+        if (!string.IsNullOrEmpty(currentSchema.Format) && !candidateIsEnum)
+            return false;
+        CodeType? specializedFormatType = GetSpecializedStringFormatType(currentSchema);
+        if (scalarSiblings is not null)
+            foreach (var sibling in scalarSiblings)
+                specializedFormatType ??= GetSpecializedStringFormatType(sibling);
+        static CodeType? GetSpecializedStringFormatType(IOpenApiSchema source) =>
+            !string.IsNullOrEmpty(source.Format) &&
+            GetPrimitiveType(new OpenApiSchema { Type = source.Type ?? JsonSchemaType.String, Format = source.Format }) is { } primitive &&
+            !string.Equals(primitive.Name, "string", StringComparison.OrdinalIgnoreCase)
+                ? primitive
+                : null;
+        if (specializedFormatType is not null)
+        {
+            resolvedTypes = [specializedFormatType];
+            return true;
+        }
+        var resolvedType = CreateModelDeclarations(currentNode, candidate, operation, codeNamespace, string.Empty, isRequestBody: isRequestBody);
+        resolvedTypes = resolvedType switch
+        {
+            CodeType singleType => [singleType],
+            CodeComposedTypeBase composed when composed.IsCollection => [new CodeType { Name = UntypedNodeName, IsExternal = true }],
+            CodeComposedTypeBase composed => composed.Types.Select(static x => (CodeType)x.Clone()),
+            _ => [],
+        };
+        return true;
     }
     private CodeTypeBase CreateCollectionModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, CodeNamespace codeNamespace, string suffixForInlineSchema, IOpenApiResponse? response, string typeNameForInlineSchema, bool isRequestBody)
     {
+        var trackingKey = GetCycleTrackingKey(schema);
+        if (!activeCollectionOrWrapperSchemas.Value!.Add(trackingKey))
+            return new CodeType { Name = UntypedNodeName, IsExternal = true };
         var shouldPush = schema.Definitions?.Values.Any(static d => !string.IsNullOrEmpty(d.DynamicAnchor)) == true;
         var bindingSuffix = shouldPush ? TryGetDynamicBindingSuffix(schema, currentNode, operation, response, isRequestBody, suffixForInlineSchema) : null;
         if (shouldPush) _dynamicScope.Value!.Push(new(schema, bindingSuffix));
@@ -2469,7 +2518,11 @@ public partial class KiotaBuilder
             type.CollectionKind = CodeTypeBase.CodeTypeCollectionKind.Complex;
             return type;
         }
-        finally { if (shouldPush) _dynamicScope.Value!.Pop(); }
+        finally
+        {
+            activeCollectionOrWrapperSchemas.Value.Remove(trackingKey);
+            if (shouldPush) _dynamicScope.Value!.Pop();
+        }
     }
     private CodeElement? GetExistingDeclaration(CodeNamespace currentNamespace, OpenApiUrlTreeNode currentNode, string declarationName)
     {
@@ -2604,7 +2657,8 @@ public partial class KiotaBuilder
         {// any non-reference would be the current class in some description styles
             var parentSchema = referencedSchemas[0];
             var parentClassNamespace = GetShortestNamespace(currentNamespace, parentSchema);
-            inheritsFrom = (CodeClass)AddModelDeclarationIfDoesntExist(currentNode, currentOperation, parentSchema, parentSchema.GetSchemaName().CleanupSymbolName(), parentClassNamespace);
+            if (AddModelDeclarationIfDoesntExist(currentNode, currentOperation, parentSchema, parentSchema.GetSchemaName().CleanupSymbolName(), parentClassNamespace) is CodeClass parentClass)
+                inheritsFrom = parentClass;
         }
         var newClassStub = new CodeClass
         {
