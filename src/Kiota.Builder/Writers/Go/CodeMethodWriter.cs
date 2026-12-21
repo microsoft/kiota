@@ -695,9 +695,10 @@ public class CodeMethodWriter : BaseElementWriter<CodeMethod, GoConventionServic
                 if (propWithDefault.Type is CodeType propertyType && propertyType.TypeDefinition is CodeEnum enumDefinition)
                 {
                     defaultValue = defaultValue.Trim('"');
-                    defaultValue =
-                        enumDefinition.Options.FirstOrDefault(x => x.SerializationName.Equals(defaultValue, StringComparison.OrdinalIgnoreCase))?.Name ?? defaultValue;
-                    defaultValue = $"{defaultValue.ToUpperInvariant()}_{enumDefinition.Name.ToUpperInvariant()}";
+                    var enumOption = enumDefinition.Options.FirstOrDefault(x => x.WireName.Equals(defaultValue, StringComparison.OrdinalIgnoreCase));
+                    if (enumOption is null)
+                        continue;
+                    defaultValue = $"{enumOption.Name.ToUpperInvariant()}_{enumDefinition.Name.ToUpperInvariant()}";
                 }
                 else if (propWithDefault.Type is CodeType propertyType2 &&
                     TryGetDefaultValue(defaultValue.SanitizeQuotedStringLiteral(), propertyType2, out var convertedDefaultValue, out discardError, out isPointer))
