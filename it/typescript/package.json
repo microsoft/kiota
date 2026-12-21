@@ -27,7 +27,7 @@
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.2.0",
     "minimist": "^1.2.8",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.3",
     "typescript": "^6.0.3"
   },
   "dependencies": {
