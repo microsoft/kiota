@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fixed newline encoding in `.http` URLs.
+
+## [1.40.0] - 2026-12-16
+
+### Added
+
+### Changed
+
+- VS Code deep-link initialization and search telemetry now report only bounded generation-kind, language and validation-status metadata instead of raw input parameters and validation error text.
 - GitHub logout now clears temporary HTTP response caches and automatic configuration/lock rollback backups as well as local credentials, preserving workspace configuration, descriptions and user-owned output files.
 - HTTP response caching now rejects unsafe path components and filesystem links, validates existing cache and temporary-root ancestry ownership/rename protections, and writes new entries atomically with private permissions.
 - HTTP download diagnostics, including external-reference failures, cancellations and timeouts, omit URL user information, query strings and fragments. External-reference errors retain safe origin guidance and HTTP status details; other OpenAPI parsing failures report only the formatted specification location and exception type, without raw messages or inner exception chains. CLI traces no longer dump full configuration or raw exception payloads.
@@ -1985,3 +1994,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Initial GitHub release
+

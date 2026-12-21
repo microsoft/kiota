@@ -58,10 +58,27 @@ internal sealed partial class AllowedExternalOriginsStreamLoader : DefaultStream
         if (!(localPath is null ? IsAllowedUri(targetUri) : IsAllowedLocalPath(localPath)))
             throw new ExternalReferenceLoadException($"The external reference {localPath ?? FormatReference(targetUri)} is not allowed. Add it to --allowed-external-origins to load it.");
         if (localPath is not null)
+        {
+            ValidateLocalPath(localPath);
             return Task.FromResult<Stream>(File.OpenRead(localPath));
+        }
         if (IsHttpUri(targetUri) && (uri.IsAbsoluteUri || baseUrl is null || !OpenApiConstants.BaseRegistryUri.Equals(baseUrl.AbsoluteUri, StringComparison.Ordinal)))
             return LoadFromHttpAsync(targetUri, cancellationToken);
         return base.LoadAsync(baseUrl!, uri, cancellationToken);
+    }
+
+    private static void ValidateLocalPath(string localPath)
+    {
+        var components = new Stack<string>();
+        for (var current = localPath; current is not null; current = Directory.GetParent(current)?.FullName)
+            components.Push(current);
+
+        // This rejects static links, not concurrent filesystem changes or hardlinks.
+        while (components.TryPop(out var component))
+        {
+            if ((File.GetAttributes(component) & FileAttributes.ReparsePoint) != 0)
+                throw new ExternalReferenceLoadException($"The external reference {localPath} contains a symbolic link or reparse point. Local external references must use paths without filesystem links.");
+        }
     }
 
     // the original string can keep segments such as "..", which the request doesn't

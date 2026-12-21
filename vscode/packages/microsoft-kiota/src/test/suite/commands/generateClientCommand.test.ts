@@ -1,20 +1,21 @@
 // You can import and use all API from the 'vscode' module
 // as well as import your extension to test it
 import { KiotaGenerationLanguage, KiotaLogEntry } from "@microsoft/kiota";
-import { TelemetryReporter } from "@vscode/extension-telemetry";
+import * as telemetryModule from "@vscode/extension-telemetry";
 import assert from "assert";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vscode from 'vscode';
 
 import * as generateModule from "../../../commands/generate/generateClientCommand";
+import * as generationUtil from "../../../commands/generate/generation-util";
 import * as deepLinkParamsHandler from "../../../handlers/deepLinkParamsHandler";
 import * as generateStepsModule from "../../../modules/steps/generateSteps";
 import * as dependenciesModule from "../../../providers/dependenciesViewProvider";
 import * as treeModule from "../../../providers/openApiTreeProvider";
 import * as settingsModule from "../../../types/extensionSettings";
 import { WorkspaceGenerationContext } from "../../../types/WorkspaceGenerationContext";
-import { getSanitizedString } from "../../../util";
+import * as deepLinking from "../../../utilities/deep-linking";
 import { IntegrationParams, transformToGenerationConfig } from "../../../utilities/deep-linking";
 import * as msgUtilitiesModule from "../../../utilities/messaging";
 
@@ -175,80 +176,102 @@ suite('GenerateClientCommand Test Suite', () => {
         sinon.restore();
     });
 
-    test.skip('test ttk integration in function execute of GenerateClientCommand', async () => {
-        var treeProvider = sinon.createStubInstance(treeModule.OpenApiTreeProvider);
-        sinon.stub(
-            treeProvider, "descriptionUrl"
-        ).get(
-            function getterFn() {
-                return "https://graph.microsoft.com/v1.0/$metadata";
-            }
-        );
-        treeProvider.getSelectedPaths.returns(["repairs"]);
-        treeProvider.apiTitle = "Repairs OAD";
-        let sanitizedApiTitle = getSanitizedString(treeProvider.apiTitle);
-        var viewProvider = sinon.createStubInstance(dependenciesModule.DependenciesViewProvider);
-        const vscodeWindowSpy = sinon.mock(vscode.window).expects("showErrorMessage").never();
-        sinon.stub(msgUtilitiesModule, "showUpgradeWarningMessage");
-        const clearDeepLinkParamSpy = sinon.spy(deepLinkParamsHandler, "clearDeepLinkParams");
-        sinon.stub(settingsModule, "getExtensionSettings").returns(extensionSettings);
-        var pluginParams: any = {
-            kind: "plugin",
-            type: "apimanifest",
-            source: "TTK",
-            ttkContext: {
-                lastCommand: 'createDeclarativeCopilotWithManifest'
-            }
+    suite('Teams Toolkit integration', () => {
+        function setupToolkitGeneration(ttkContext?: IntegrationParams["ttkContext"]) {
+            const treeProvider = sanbox.createStubInstance(treeModule.OpenApiTreeProvider);
+            sanbox.stub(treeProvider, "descriptionUrl").get(() => "https://example.test/openapi.yml");
+            treeProvider.getSelectedPaths.returns(["repairs"]);
+            const viewProvider = sanbox.createStubInstance(dependenciesModule.DependenciesViewProvider);
+            const pluginParams: Partial<IntegrationParams> = {
+                name: "Repairs",
+                kind: "plugin",
+                type: "apimanifest",
+                source: "TTK",
+                ttkContext
+            };
+            const config: Partial<generateStepsModule.GenerateState> = {
+                generationType: "apimanifest",
+                outputPath: path.join("test", "output"),
+                pluginName: "Repairs",
+                pluginTypes: ["ApiManifest"]
+            };
+            const outputPath = path.join("test", "output", "appPackage");
+            sanbox.stub(deepLinkParamsHandler, "getDeepLinkParams").returns(pluginParams);
+            const clearDeepLinkParams = sanbox.stub(deepLinkParamsHandler, "clearDeepLinkParams");
+            sanbox.stub(deepLinking, "transformToGenerationConfig").resolves(config);
+            sanbox.stub(generationUtil, "getLanguageInformation").resolves(undefined);
+            sanbox.stub(generateStepsModule, "generateSteps").resolves(config);
+            sanbox.stub(settingsModule, "getExtensionSettings").returns(extensionSettings);
+            sanbox.stub(msgUtilitiesModule, "showUpgradeWarningMessage").resolves();
+            const updateState = sanbox.stub().resolves();
+            const testContext = {
+                ...context,
+                workspaceState: { ...context.workspaceState, update: updateState }
+            };
+            const command = new generateModule.GenerateClientCommand(treeProvider, testContext, viewProvider, setWorkspaceGenerationContext, myOutputChannel);
+            const generateManifest = sanbox.mock(command).expects("generateManifestAndRefreshUI")
+                .once().withExactArgs(config, extensionSettings, outputPath, ["repairs"]);
+            generateManifest.resolves({ isSuccess: true, logs: [] });
+            const executeCommand = sanbox.stub(vscode.commands, "executeCommand").resolves();
+            const reporter = sanbox.createStubInstance(telemetryModule.TelemetryReporter);
+            sanbox.stub(telemetryModule, "TelemetryReporter").returns(reporter);
+            const telemetry = reporter.sendTelemetryEvent;
+            const showError = sanbox.stub(vscode.window, "showErrorMessage");
+            return { command, treeProvider, config, outputPath, ttkContext, generateManifest, executeCommand, telemetry, showError, updateState, clearDeepLinkParams };
+        }
+
+        function assertCompletedGeneration(fixture: ReturnType<typeof setupToolkitGeneration>) {
+            fixture.generateManifest.verify();
+            sinon.assert.calledWithExactly(fixture.executeCommand, 'fx-extension.createprojectfromkiota', [
+                path.join(fixture.outputPath, "repairs-openapi.yml"),
+                path.join(fixture.outputPath, "repairs-apiplugin.json"),
+                fixture.ttkContext
+            ]);
+            sinon.assert.calledOnceWithExactly(fixture.updateState, 'generatedOutput', {
+                outputPath: fixture.outputPath,
+                config: fixture.config,
+                clientClassName: "Repairs"
+            });
+            sinon.assert.calledOnce(fixture.clearDeepLinkParams);
+            sinon.assert.notCalled(fixture.showError);
+        }
+
+        test('preserves successful Toolkit invocation and UI cleanup', async () => {
+            const fixture = setupToolkitGeneration({ lastCommand: 'createDeclarativeCopilotWithManifest' });
+            await fixture.command.execute();
+            assertCompletedGeneration(fixture);
+            sinon.assert.calledOnce(fixture.treeProvider.closeDescription);
+            sinon.assert.notCalled(fixture.telemetry);
+        });
+
+        const sensitiveDetails = {
+            message: "Synthetic credential: test-only-token",
+            name: "SyntheticPrivateError",
+            stack: "C:\\synthetic-private\\input.yml",
+            code: "synthetic-private-code",
+            url: "https://example.test/private?token=test-only-token"
         };
-        let config: Partial<generateStepsModule.GenerateState> = { generationType: "apimanifest", outputPath: "path/to/temp/folder", pluginName: sanitizedApiTitle };
-        const generateStepsFn = sinon.stub(generateStepsModule, "generateSteps");
-        generateStepsFn.resolves(config);
-        deepLinkParamsHandler.setDeepLinkParams(pluginParams);
-
-        //stub and call generateCommand
-        const generateClientCommand = new generateModule.GenerateClientCommand(treeProvider, context, viewProvider, setWorkspaceGenerationContext, myOutputChannel);
-        var outputPath = path.join("path", "to", "temp", "folder", "appPackage"); //make it os agnostic
-        const generateManifestAndRefreshUIExpectation = sinon.mock(generateClientCommand).expects(
-            "generateManifestAndRefreshUI").twice().withArgs(
-                config, extensionSettings, outputPath, ["repairs"]
-            );
-        generateManifestAndRefreshUIExpectation.resolves(result);
-        let executeCommandStub = sinon.stub(vscode.commands, "executeCommand");
-        executeCommandStub.resolves();
-        await generateClientCommand.execute();
-
-        // assertions
-        vscodeWindowSpy.verify();
-        var updatedDeepLinkParams: Partial<IntegrationParams> = JSON.parse(JSON.stringify(pluginParams));
-        updatedDeepLinkParams["name"] = sanitizedApiTitle;
-        sinon.assert.calledOnce(generateStepsFn);
-        sinon.assert.calledWithMatch(
-            executeCommandStub,
-            'fx-extension.createprojectfromkiota',
-            [
-                path.join(outputPath, `${sanitizedApiTitle?.toLowerCase()}-openapi.yml`),
-                path.join(outputPath, `${sanitizedApiTitle?.toLowerCase()}-apiplugin.json`),
-                { lastCommand: 'createDeclarativeCopilotWithManifest' }
-            ]
-        );
-        sinon.assert.calledOnce(clearDeepLinkParamSpy);
-
-        //test call to ttk createprojectfromkiota fails with undefined ttkContext Param
-        pluginParams = {
-            kind: "plugin",
-            type: "apimanifest",
-            source: "TTK",
-        };
-        deepLinkParamsHandler.setDeepLinkParams(pluginParams);
-        executeCommandStub.throws("ttk context not provided");
-        const telemetryStub = sinon.stub(TelemetryReporter.prototype, "sendTelemetryEvent").resolves();
-        //call execute command again but this time expect call to fail
-        await generateClientCommand.execute();
-        sinon.assert.calledWith(
-            telemetryStub,
-            "DeepLinked fx-extension.createprojectfromkiota",
-            { "error": '{"name":"ttk context not provided"}' }
-        );
-        generateManifestAndRefreshUIExpectation.verify();
+        const toJSON = sinon.stub().returns(sensitiveDetails);
+        const failureCases: { name: string; error: unknown }[] = [
+            { name: "secret-bearing object", error: sensitiveDetails },
+            { name: "custom error", error: Object.assign(new Error(sensitiveDetails.message), sensitiveDetails) },
+            { name: "custom toJSON", error: { toJSON } },
+            { name: "throwing toJSON", error: { toJSON: () => { throw new Error(sensitiveDetails.message); } } }
+        ];
+        for (const failure of failureCases) {
+            test(`emits only a fixed category for a ${failure.name} and preserves failure flow`, async () => {
+                const fixture = setupToolkitGeneration();
+                fixture.executeCommand.withArgs('fx-extension.createprojectfromkiota').callsFake(async () => { throw failure.error; });
+                await fixture.command.execute();
+                assertCompletedGeneration(fixture);
+                sinon.assert.calledOnceWithExactly(fixture.telemetry,
+                    "DeepLinked fx-extension.createprojectfromkiota",
+                    { error: "toolkit_project_creation_failed" }
+                );
+                sinon.assert.notCalled(fixture.treeProvider.closeDescription);
+                sinon.assert.calledOnce(fixture.executeCommand);
+                sinon.assert.notCalled(toJSON);
+            });
+        }
     });
 });

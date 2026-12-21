@@ -101,6 +101,8 @@ Check out our [SECURITY.md](https://github.com/microsoft/kiota/blob/main/SECURIT
 
 Kiota extension collects usage data and sends it to Microsoft to help improve our products and services. Read our [Privacy Statement](https://go.microsoft.com/fwlink/?LinkId=521839) and [Data Collection Notice](https://docs.opensource.microsoft.com/content/releasing/telemetry.html) to learn more. Learn more in our [FAQ](https://code.visualstudio.com/docs/supporting/faq#_how-to-disable-telemetry-reporting).
 
+Deep-link initialization and deep-linked search events report only a known generation kind, a known language (or a fixed invalid/unspecified category), and validation status. These events do not include input URLs, paths, names, source values, unexpected parameters, or validation error text.
+
 ## Trademarks
 
 This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft

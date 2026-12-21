@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Replaced serialized Teams Toolkit project creation errors in telemetry with a fixed failure category.
 - Fixed a bug where the filter button in the API Explorer was disabled when selecting an existing client or plugin for regeneration. [#6099](https://github.com/microsoft/kiota/issues/6099)
 - Fixed a bug in the VS Code extension deeplink with the API Center extension [#6004](https://github.com/microsoft/kiota/issues/6004)
 - Use a subdirectory in the output path when generating clients [#5977](https://github.com/microsoft/kiota/issues/5977)
