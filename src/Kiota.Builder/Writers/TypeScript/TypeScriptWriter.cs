@@ -4,6 +4,8 @@ namespace Kiota.Builder.Writers.TypeScript;
 
 public class TypeScriptWriter : LanguageWriter
 {
+    protected override string LineSeparator => "\n";
+
     public TypeScriptWriter(string rootPath, string clientNamespaceName)
     {
         PathSegmenter = new TypeScriptPathSegmenter(rootPath, clientNamespaceName);
