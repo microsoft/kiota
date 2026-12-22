@@ -8811,6 +8811,7 @@ components:
       properties:
         size:
           $ref: '#/components/schemas/Size'
+          description: 'The size billed on the invoice.'
     Size:
       type: string
       enum:
@@ -8836,7 +8837,7 @@ components:
         Assert.NotNull(invoiceClass);
         var invoiceSizeProperty = invoiceClass.FindChildByName<CodeProperty>("size", false);
         Assert.NotNull(invoiceSizeProperty);
-        Assert.Equal("The size property", invoiceSizeProperty.Documentation.DescriptionTemplate);
+        Assert.Equal("The size billed on the invoice.", invoiceSizeProperty.Documentation.DescriptionTemplate);
     }
     [Fact]
     public async Task EnumDescriptionUsesReferenceTargetDescriptionAsync()
@@ -8880,6 +8881,7 @@ components:
       properties:
         size:
           $ref: '#/components/schemas/Size'
+          description: 'The size billed on the invoice.'
     Size:
       type: string
       description: 'Available sizes.'
@@ -8906,7 +8908,7 @@ components:
         Assert.NotNull(invoiceClass);
         var invoiceSizeProperty = invoiceClass.FindChildByName<CodeProperty>("size", false);
         Assert.NotNull(invoiceSizeProperty);
-        Assert.Equal("Available sizes.", invoiceSizeProperty.Documentation.DescriptionTemplate);
+        Assert.Equal("The size billed on the invoice.", invoiceSizeProperty.Documentation.DescriptionTemplate);
     }
     [Fact]
     public async Task CleanupSymbolNameDoesNotCauseNameConflictsAsync()
