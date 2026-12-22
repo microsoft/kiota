@@ -157,3 +157,80 @@ test("real git comparisons detect deletions, moves into docs and mixed merge-gro
     git("commit", "--quiet", "-m", "move source into docs");
     assert.equal(check(), true);
 });
+
+test("release publishers require successful creation or explicit recovery approval", () => {
+    const yaml = readFileSync(join(__dirname, "..", ".azure-pipelines", "ci-build.yml"), "utf8");
+    const job = name => {
+        const body = yaml.split(new RegExp(`^          - (?:job|deployment): ${name}\\r?$`, "m"))[1]
+            ?.split(/^          - (?:job|deployment): /m)[0];
+        assert.ok(body, name);
+        return body;
+    };
+    const condition = body => {
+        const value = body.match(/^            condition: (.+)\r?$/m)?.[1].trim();
+        assert.ok(value, "job must have an explicit condition");
+        if (value !== ">-") return value;
+        const folded = body.match(/^            condition: >-\r?\n((?:              [^\r\n]*\r?\n)+)/m)?.[1];
+        assert.ok(folded, "folded condition");
+        return folded.trim();
+    };
+    const evaluate = (expression, github, validation, canceled = false) => require("node:vm").runInNewContext(expression, {
+        and: (...values) => values.every(Boolean),
+        or: (...values) => values.some(Boolean),
+        not: value => !value,
+        eq: (left, right) => left === right,
+        canceled: () => canceled,
+        dependencies: {
+            github_release: { result: github },
+            github_release_validation: { result: validation },
+        },
+    });
+    const results = ["Succeeded", "SucceededWithIssues", "Failed", "Canceled", "Skipped", undefined];
+    const allowed = new Set(["Succeeded/Skipped", "SucceededWithIssues/Succeeded"]);
+    for (const name of ["vs_marketplace", "deploy_npm"]) {
+        const body = job(name);
+        const dependencies = body.match(/^            dependsOn:\r?\n((?:              - [^\r\n]+\r?\n)+)/m)?.[1]
+            .trim().split(/\r?\n/).map(line => line.trim().slice(2));
+        assert.deepEqual(dependencies, ["github_release", "github_release_validation"], name);
+        const expression = condition(body);
+        for (const github of results) {
+            for (const validation of results) {
+                for (const canceled of [false, true]) {
+                    const expected = !canceled && allowed.has(`${github}/${validation}`);
+                    assert.equal(evaluate(expression, github, validation, canceled), expected,
+                        `${name}: release=${github}, approval=${validation}, canceled=${canceled}`);
+                }
+            }
+        }
+    }
+    const approvalCondition = condition(job("github_release_validation"));
+    for (const github of results) {
+        for (const canceled of [false, true]) {
+            assert.equal(evaluate(approvalCondition, github, undefined, canceled),
+                !canceled && github === "SucceededWithIssues");
+        }
+    }
+});
+
+test("stable and preview release creation never bypass failed prerequisites", () => {
+    const yaml = readFileSync(join(__dirname, "..", ".azure-pipelines", "ci-build.yml"), "utf8");
+    const tasks = yaml.split(/                    - task: GitHubRelease@1\r?\n/).slice(1);
+    assert.equal(tasks.length, 2);
+    for (const [index, task] of tasks.entries()) {
+        const expression = task.match(/^                      condition: (.+)\r?$/m)?.[1].trim();
+        assert.ok(expression, "creation must have an explicit condition");
+        assert.match(task, /^                      continueOnError: true\r?$/m,
+            "creation failures must reach manual validation instead of aborting the job");
+        for (const succeeded of [false, true]) {
+            for (const isPrerelease of ["false", "true", undefined]) {
+                const actual = require("node:vm").runInNewContext(expression, {
+                    and: (...values) => values.every(Boolean),
+                    eq: (left, right) => left === right,
+                    succeeded: () => succeeded,
+                    variables: { isPrerelease },
+                });
+                assert.equal(actual, succeeded && isPrerelease === (index === 0 ? "false" : "true"));
+            }
+        }
+    }
+});
