@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed newline encoding in `.http` URLs.
 - Go: omit enum defaults that do not match a declared enum option, while preserving valid default initialization.
+- Fixed a bug where an optional query parameter was dropped from the generated URL template when a sibling operation on the same path item required a parameter with the same name.
 
 ## [1.40.0] - 2026-12-16
 
