@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fixed nullable enum collections using `anyOf` or `oneOf` with a null-only `enum: [null]` branch generating primitive string collections instead of nullable enum collections.
 - Fixed newline encoding in `.http` URLs.
 - Go: omit enum defaults that do not match a declared enum option, while preserving valid default initialization.
 
