@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Initialize model factories before publishing models for reuse during parallel generation, avoiding intermittent failures when creating backward-compatible C# and Go responses. Fixes [#6854](https://github.com/microsoft/kiota/issues/6854).
 - Fixed newline encoding in `.http` URLs.
 - Go: omit enum defaults that do not match a declared enum option, while preserving valid default initialization.
 
