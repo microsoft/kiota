@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Made TypeScript output use LF line endings on all platforms.
 - Fixed newline encoding in `.http` URLs.
 - Go: omit enum defaults that do not match a declared enum option, while preserving valid default initialization.
 
