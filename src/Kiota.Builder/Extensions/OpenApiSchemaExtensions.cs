@@ -76,6 +76,36 @@ public static class OpenApiSchemaExtensions
     {
         return schema is { Type: JsonSchemaType.Object or (JsonSchemaType.Object | JsonSchemaType.Null) };
     }
+    internal static bool IsEmptyObjectReference(this IOpenApiSchema? schema)
+    {
+        // OpenAPI 3.1 allows properties and constraints next to $ref. The reference exposes these along with its target's keywords.
+        return schema is OpenApiSchemaReference { Target: OpenApiSchema { Type: JsonSchemaType.Object }, Type: JsonSchemaType.Object } reference &&
+            !reference.HasAnyProperty() && reference.Items is null && reference.Enum is not { Count: > 0 } &&
+            string.IsNullOrEmpty(reference.Format) && string.IsNullOrEmpty(reference.DynamicRef) && string.IsNullOrEmpty(reference.DynamicAnchor) &&
+            reference.Discriminator is null && reference.Const is null &&
+            reference.AllOf is not { Count: > 0 } && reference.AnyOf is not { Count: > 0 } && reference.OneOf is not { Count: > 0 } &&
+            reference.Not is null && reference.If is null && reference.Then is null && reference.Else is null &&
+            reference.Required is not { Count: > 0 } && reference.MinProperties is null && reference.MaxProperties is null &&
+            reference.AdditionalPropertiesAllowed && reference.AdditionalProperties is null &&
+            reference.UnevaluatedProperties && reference.UnevaluatedPropertiesSchema is null &&
+            reference.PatternProperties is not { Count: > 0 } && reference.PropertyNames is null &&
+            reference.DependentRequired is not { Count: > 0 } && reference.DependentSchemas is not { Count: > 0 };
+    }
+    internal static OpenApiSchemaReference? GetEmptyBaseToSkip(this IOpenApiSchema schema)
+    {
+        if (schema.Discriminator is not null)
+            return null;
+
+        // Only these two forms recurse into the base to build a model with its own properties.
+        var parent = (schema.HasAnyProperty(), schema.AllOf) switch
+        {
+            (true, [OpenApiSchemaReference reference]) => reference,
+            (false, [OpenApiSchemaReference reference, OpenApiSchema { Properties.Count: > 0, Discriminator: null }]) => reference,
+            (false, [OpenApiSchema { Properties.Count: > 0, Discriminator: null }, OpenApiSchemaReference reference]) => reference,
+            _ => null,
+        };
+        return parent.IsEmptyObjectReference() ? parent : null;
+    }
     internal static bool IsNullOnly(this IOpenApiSchema? schema)
     {
         return schema is not null &&

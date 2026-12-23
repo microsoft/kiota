@@ -18,7 +18,8 @@ internal static class OpenApiDocumentExtensions
             Parallel.ForEach(openApiDocument.Components.Schemas, entry =>
             {
                 inheritanceIndex.TryAdd(entry.Key, new(StringComparer.OrdinalIgnoreCase));
-                if (entry.Value.AllOf != null)
+                // Do not infer a discriminator mapping for a child that skips its empty base.
+                if (entry.Value.AllOf != null && entry.Value.GetEmptyBaseToSkip() is null)
                     foreach (var allOfEntry in entry.Value.AllOf.OfType<OpenApiSchemaReference>().Where(static x => !string.IsNullOrEmpty(x.Reference.Id)))
                     {
                         var dependents = inheritanceIndex.GetOrAdd(allOfEntry.Reference.Id!, new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase));

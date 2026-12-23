@@ -1948,6 +1948,9 @@ public partial class KiotaBuilder
             // greatest parent type
             (true, { Length: 0 }, { Length: 0 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema, className, shortestNamespace),
+            // Some OData descriptions reference an empty object at the root of the hierarchy.
+            (_, _, { Length: 1 }, _) when TrySkipEmptyBase(schema, className, isViaDiscriminator) is { } childSchema =>
+                AddModelDeclarationIfDoesntExist(currentNode, operation, childSchema, className, shortestNamespace),
             // inline schema + referenced schema
             (false, { Length: > 0 }, { Length: 1 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema.MergeAllOfSchemaEntries([.. referencedSchemas], static x => x is not null)!, className, shortestNamespace, CreateInheritedModelDeclaration(currentNode, referencedSchemas[0], operation, classNameSuffix, codeNamespace, isRequestBody, string.Empty)),
@@ -2000,6 +2003,19 @@ public partial class KiotaBuilder
         if (bindingSuffix is not null)
             AddDynamicBindingTypeParameters(schema, currentClass);
         return currentClass;
+    }
+    private IOpenApiSchema? TrySkipEmptyBase(IOpenApiSchema schema, string className, bool isViaDiscriminator)
+    {
+        if (schema.GetEmptyBaseToSkip() is not { } baseSchema)
+            return null;
+
+        // The implicit discriminator mapping points back to the model we are already building.
+        if (isViaDiscriminator && (schema.GetReferenceId() is not { } id || !schemasBeingProcessedForDiscriminators.Value!.Contains(id)))
+            return null;
+
+        if (!isViaDiscriminator)
+            LogSkippingEmptyBase(baseSchema.GetReferenceId().CleanupDescription(), className);
+        return schema.MergeAllOfSchemaEntries([baseSchema]);
     }
     private CodeTypeBase CreateComposedModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, string suffixForInlineSchema, CodeNamespace codeNamespace, bool isRequestBody, string typeNameForInlineSchema)
     {
@@ -3205,6 +3221,8 @@ public partial class KiotaBuilder
     private partial void LogDiscriminatorNotInherited(string componentKey, string className);
     [LoggerMessage(Level = LogLevel.Warning, Message = "Omitted property {PropertyName} for model {ModelName} in API path {ApiPath}, the schema is invalid.")]
     private partial void LogOmittedPropertyInvalidSchema(string propertyName, string modelName, string apiPath);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping empty base schema {BaseSchema} when generating {ModelName}.")]
+    private partial void LogSkippingEmptyBase(string baseSchema, string modelName);
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ignoring duplicate parameter {Name}")]
     private partial void LogIgnoringDuplicateParameter(string name);
     [LoggerMessage(Level = LogLevel.Warning, Message = "Circular property reference detected for model {ModelName} in namespace {Namespace}. Skipping property creation to prevent infinite recursion.")]
