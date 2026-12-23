@@ -1617,6 +1617,8 @@ public partial class KiotaBuilder
             AddErrorMappingsForExecutorMethod(currentNode, operation, executorMethod);
             AddRequestConfigurationProperties(parameterClass, requestConfigClass);
             AddRequestBuilderMethodParameters(currentNode, operationType, operation, requestConfigClass, executorMethod);
+            if (config.Language == GenerationLanguage.HTTP)
+                AddRequiredHeaderParameters(currentNode, operation, executorMethod);
             parentClass.AddMethod(executorMethod);
 
             var cancellationParam = new CodeParameter
@@ -1873,6 +1875,32 @@ public partial class KiotaBuilder
                 DescriptionTemplate = "Configuration for the request such as headers, query parameters, and middleware options.",
             },
         });
+    }
+    // These header parameters are ignored per the OpenAPI specification.
+    private static readonly HashSet<string> ReservedHeaderParameterNames = new(["Accept", "Authorization", "Content-Type"], StringComparer.OrdinalIgnoreCase);
+    private static void AddRequiredHeaderParameters(OpenApiUrlTreeNode currentNode, OpenApiOperation operation, CodeMethod method)
+    {
+        var operationParameters = (operation.Parameters ?? Enumerable.Empty<IOpenApiParameter>()).Where(static p => p.In == ParameterLocation.Header).ToArray();
+        // operation level parameters override path level ones, header names are case insensitive
+        var pathItemParameters = (currentNode.PathItems[Constants.DefaultOpenApiLabel].Parameters ?? Enumerable.Empty<IOpenApiParameter>())
+            .Where(p => p.In == ParameterLocation.Header && !operationParameters.Any(o => string.Equals(o.Name, p.Name, StringComparison.OrdinalIgnoreCase)));
+        foreach (var parameter in pathItemParameters.Concat(operationParameters))
+        {
+            if (!parameter.Required || parameter.Name is not { } name || ReservedHeaderParameterNames.Contains(name) || !name.IsSafeHttpHeaderName())
+                continue;
+            method.AddParameter(new CodeParameter
+            {
+                Name = $"header-{name}",
+                SerializationName = name,
+                Kind = CodeParameterKind.Headers,
+                Optional = false,
+                Type = new CodeType { Name = "string", IsExternal = true },
+                Documentation = new()
+                {
+                    DescriptionTemplate = parameter.Description.CleanupDescription(),
+                },
+            });
+        }
     }
     private string GetModelsNamespaceNameFromReferenceId(string? referenceId)
     {

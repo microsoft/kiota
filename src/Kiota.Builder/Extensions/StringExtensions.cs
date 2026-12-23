@@ -400,4 +400,11 @@ public static partial class StringExtensions
         if (Path.DirectorySeparatorChar != '/') return path.Replace(Path.DirectorySeparatorChar, '/');
         return path;
     }
+
+    /// <summary>
+    /// Whether the header name can be written to a request as is: a valid HTTP token which
+    /// does not start with #, which .http files read as a comment or a request separator.
+    /// </summary>
+    public static bool IsSafeHttpHeaderName(this string? name) =>
+        !string.IsNullOrEmpty(name) && !name.StartsWith('#') && name.All(static c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c, StringComparison.Ordinal));
 }
