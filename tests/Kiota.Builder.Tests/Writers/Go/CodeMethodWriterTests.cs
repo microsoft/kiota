@@ -2277,32 +2277,71 @@ public sealed class CodeMethodWriterTests : IDisposable
         Assert.DoesNotContain("wrongKindNumberValue", result);
         Assert.DoesNotContain("overflowingNumberValue", result);
     }
-    [Fact]
-    public void WritesConstructorWithEnumValue()
+    [Theory]
+    [InlineData("1024x1024", "1024x1024")]
+    [InlineData("\"1024x1024\"", "1024x1024")]
+    [InlineData("\"1024X1024\"", "1024x1024")]
+    [InlineData("TENTWENTYFOUR_BY_TENTWENTYFOUR", "")]
+    [InlineData("\"line1\"'\\$\r\n\tline2\"", "line1\"'\\$\r\n\tline2")]
+    public void WritesConstructorWithEnumValue(string defaultValue, string serializationName)
     {
         setup();
         var modelsNamespace = root.AddNamespace("models");
         method.Kind = CodeMethodKind.Constructor;
-        var serializationName = "1024x1024";
-        var defaultValue = "TENTWENTYFOUR_BY_TENTWENTYFOUR";
+        var optionName = "TENTWENTYFOUR_BY_TENTWENTYFOUR";
         var propName = "size";
         var codeEnum = modelsNamespace.AddEnum(new CodeEnum
         {
             Name = "pictureSize"
         }).First();
+        codeEnum.AddOption(new CodeEnumOption
+        {
+            Name = optionName,
+            SerializationName = serializationName
+        });
         parentClass.AddProperty(new CodeProperty
         {
             Name = propName,
             DefaultValue = defaultValue,
-            SerializationName = serializationName,
             Kind = CodePropertyKind.Custom,
             Type = new CodeType { TypeDefinition = codeEnum }
         });
         writer.Write(method);
         var result = tw.ToString();
         Assert.Contains(parentClass.Name.ToFirstCharacterUpperCase(), result);
-        Assert.Contains($"{propName}Value := {defaultValue}", result);
+        Assert.Contains($"{propName}Value := {optionName}_PICTURESIZE", result);
         Assert.Contains($"m.Set{propName.ToFirstCharacterUpperCase()}(&{propName}Value)", result);
+        Assert.DoesNotContain("line1", result);
+    }
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("ONE_COLOR; _ = \"UNTRUSTED\"; //")]
+    [InlineData("ONE_COLOR; _ = `UNTRUSTED`; //")]
+    [InlineData("ONE_COLOR\n\t_ = \"UNTRUSTED'\\$\"\r\n\t_ = ONE")]
+    public void DoesNotWriteInvalidEnumDefaultValues(string defaultValue)
+    {
+        setup();
+        method.Kind = CodeMethodKind.Constructor;
+        var codeEnum = root.AddNamespace("models").AddEnum(new CodeEnum
+        {
+            Name = "color"
+        }).First();
+        codeEnum.AddOption(new CodeEnumOption { Name = "one" });
+        parentClass.AddProperty(new CodeProperty
+        {
+            Name = "color",
+            DefaultValue = defaultValue,
+            Kind = CodePropertyKind.Custom,
+            Type = new CodeType { TypeDefinition = codeEnum }
+        });
+
+        writer.Write(method);
+        var result = tw.ToString();
+
+        Assert.DoesNotContain("colorValue", result);
+        Assert.DoesNotContain("SetColor", result);
+        Assert.DoesNotContain(defaultValue.ToUpperInvariant(), result);
+        Assert.Contains("return m", result);
     }
     [Fact]
     public void WritesConstructorWithDefaultValuesThatRequireParsing()
