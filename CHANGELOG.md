@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Fixed newline encoding in `.http` URLs.
 - Made TypeScript output use LF line endings on all platforms.
+- Fixed newline encoding in `.http` URLs.
 
 ## [1.40.0] - 2026-12-16
 
