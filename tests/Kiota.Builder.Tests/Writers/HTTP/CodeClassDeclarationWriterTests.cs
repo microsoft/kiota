@@ -407,4 +407,30 @@ public sealed class CodeClassDeclarationWriterTests : IDisposable
         Assert.DoesNotContain("id", variables);
         Assert.DoesNotContain("idHeader", variables);
     }
+
+    [Theory]
+    [InlineData("X-Test\r\nX-Injected")]
+    [InlineData("X-Test\nX-Injected")]
+    [InlineData("X-Test: injected")]
+    [InlineData("X Test")]
+    [InlineData("#Trace")]
+    [InlineData("###")]
+    [InlineData("")]
+    public void SkipsHeaderNamesThatWouldCorruptTheRequest(string headerName)
+    {
+        var builder = new CodeClass { Name = "Posts", Kind = CodeClassKind.RequestBuilder };
+        builder.AddProperty(new CodeProperty { Name = "urlTemplate", Kind = CodePropertyKind.UrlTemplate, DefaultValue = "\"{+baseurl}/posts\"", Type = new CodeType { Name = "string" } });
+        var method = new CodeMethod { Name = "get", Kind = CodeMethodKind.RequestExecutor, ReturnType = new CodeType { Name = "void" } };
+        method.AddParameter(new CodeParameter { Name = "header-hostile", SerializationName = headerName, Kind = CodeParameterKind.Headers, Type = new CodeType { Name = "string" } });
+        method.AddParameter(new CodeParameter { Name = "header-X-Safe", SerializationName = "X-Safe", Kind = CodeParameterKind.Headers, Type = new CodeType { Name = "string" } });
+        builder.AddMethod(method);
+
+        writer.Write(builder.StartBlock);
+        var lines = tw.ToString().ReplaceLineEndings("\n").Split('\n');
+
+        Assert.Equal("@xSafe = ", Assert.Single(lines, static l => l.StartsWith('@')));
+        var requestLine = Array.FindIndex(lines, static l => l.StartsWith("GET ", StringComparison.Ordinal));
+        Assert.Equal("X-Safe: {{xSafe}}", lines[requestLine + 1]);
+        Assert.Empty(lines[requestLine + 2]);
+    }
 }

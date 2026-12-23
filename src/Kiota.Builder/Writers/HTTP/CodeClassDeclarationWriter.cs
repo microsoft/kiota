@@ -224,7 +224,7 @@ public class CodeClassDeclarationWriter(HttpConventionService conventionService)
 
     private static IEnumerable<CodeParameter> GetHeaderParameters(CodeMethod method) =>
         method.Parameters
-            .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Headers))
+            .Where(static parameter => parameter.IsOfKind(CodeParameterKind.Headers) && parameter.SerializationName.IsSafeHttpHeaderName())
             .OrderBy(static parameter => parameter.SerializationName, StringComparer.OrdinalIgnoreCase);
 
     private static string GetUniqueHeaderVariableName(string headerName, HashSet<string> usedVariableNames)

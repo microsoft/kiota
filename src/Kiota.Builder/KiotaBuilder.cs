@@ -1886,9 +1886,7 @@ public partial class KiotaBuilder
             .Where(p => p.In == ParameterLocation.Header && !operationParameters.Any(o => string.Equals(o.Name, p.Name, StringComparison.OrdinalIgnoreCase)));
         foreach (var parameter in pathItemParameters.Concat(operationParameters))
         {
-            // names which are not valid HTTP tokens are skipped as they would corrupt the request,
-            // and so are names starting with #, which .http files read as a comment or a request separator
-            if (!parameter.Required || parameter.Name is not { Length: > 0 } name || ReservedHeaderParameterNames.Contains(name) || !name.All(IsHttpTokenCharacter) || name.StartsWith('#'))
+            if (!parameter.Required || parameter.Name is not { } name || ReservedHeaderParameterNames.Contains(name) || !name.IsSafeHttpHeaderName())
                 continue;
             method.AddParameter(new CodeParameter
             {
@@ -1904,7 +1902,6 @@ public partial class KiotaBuilder
             });
         }
     }
-    private static bool IsHttpTokenCharacter(char c) => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c, StringComparison.Ordinal);
     private string GetModelsNamespaceNameFromReferenceId(string? referenceId)
     {
         if (string.IsNullOrEmpty(referenceId)) return string.Empty;
