@@ -650,6 +650,7 @@ public partial class KiotaBuilder
             stopwatch.Start();
             CreateWebhookModels();
             StopLogAndReset(stopwatch, nameof(CreateWebhookModels));
+            ApplyEmptyBaseReferenceAnnotations();
             stopwatch.Start();
             UnmarkDerivedErrorDefinitions();
             StopLogAndReset(stopwatch, nameof(UnmarkDerivedErrorDefinitions));
@@ -1949,8 +1950,7 @@ public partial class KiotaBuilder
             (true, { Length: 0 }, { Length: 0 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema, className, shortestNamespace),
             // Some OData descriptions reference an empty object at the root of the hierarchy.
-            (_, _, { Length: 1 }, _) when TrySkipEmptyBase(schema, className, flattenedAllOfs) is { } childSchema =>
-                AddModelDeclarationIfDoesntExist(currentNode, operation, childSchema, className, shortestNamespace),
+            (_, _, { Length: 1 }, _) when TryAddModelWithoutEmptyBase(currentNode, operation, schema, className, shortestNamespace, flattenedAllOfs) is { } child => child,
             // inline schema + referenced schema
             (false, { Length: > 0 }, { Length: 1 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema.MergeAllOfSchemaEntries([.. referencedSchemas], static x => x is not null)!, className, shortestNamespace, CreateInheritedModelDeclaration(currentNode, referencedSchemas[0], operation, classNameSuffix, codeNamespace, isRequestBody, string.Empty)),
@@ -2004,7 +2004,8 @@ public partial class KiotaBuilder
             AddDynamicBindingTypeParameters(schema, currentClass);
         return currentClass;
     }
-    private IOpenApiSchema? TrySkipEmptyBase(IOpenApiSchema schema, string className, IOpenApiSchema[] flattenedAllOfs)
+    private readonly ConcurrentBag<(CodeClass Model, IDictionary<string, IOpenApiSchema>? Properties)> emptyBaseReferences = [];
+    private CodeElement? TryAddModelWithoutEmptyBase(OpenApiUrlTreeNode currentNode, OpenApiOperation? operation, IOpenApiSchema schema, string className, CodeNamespace currentNamespace, IOpenApiSchema[] flattenedAllOfs)
     {
         if (schema.GetEmptyBaseToSkip(flattenedAllOfs) is not { } baseSchema)
             return null;
@@ -2013,18 +2014,52 @@ public partial class KiotaBuilder
         var isSelfMapping = schema.GetReferenceId() is { } id && schemasBeingProcessedForDiscriminators.Value!.Contains(id);
         if (!isSelfMapping && flattenedAllOfs.Length == 1 && !schema.HasAnyProperty())
             return null;
+        if (schema.MergeAllOfSchemaEntries([baseSchema]) is not OpenApiSchema child)
+            return null;
         if (!isSelfMapping)
             LogSkippingEmptyBase(baseSchema.GetReferenceId().CleanupDescription(), className);
-        var childSchema = schema.MergeAllOfSchemaEntries([baseSchema]);
-        // Merging copies the component, so preserve the effective properties at the OpenAPI 3.1 reference site.
-        if (childSchema is OpenApiSchema child && schema is OpenApiSchemaReference reference)
+
+        // Merging copies the component, so preserve properties added at the OpenAPI 3.1 reference site.
+        var reference = schema as OpenApiSchemaReference;
+        if (reference is not null)
         {
             if (reference.Reference.Properties is { Count: > 0 } properties)
                 child.TryAddProperties(properties);
             child.AdditionalPropertiesAllowed = reference.AdditionalPropertiesAllowed;
             child.AdditionalProperties = reference.AdditionalProperties;
         }
-        return childSchema;
+        // A closed inline member or its wrapper still constrains the whole allOf.
+        if (schema.AllOf is [OpenApiSchema { AdditionalPropertiesAllowed: false, AdditionalProperties: null }] ||
+            Array.Exists(flattenedAllOfs, static x => !x.AdditionalPropertiesAllowed && x.AdditionalProperties is null))
+        {
+            child.AdditionalPropertiesAllowed = false;
+            child.AdditionalProperties = null;
+        }
+        var declaration = AddModelDeclarationIfDoesntExist(currentNode, operation, child, className, currentNamespace);
+        if (!isSelfMapping && reference is not null && declaration is CodeClass model)
+            emptyBaseReferences.Add((model, reference.Reference.Properties));
+        return declaration;
+    }
+    private void ApplyEmptyBaseReferenceAnnotations()
+    {
+        if (emptyBaseReferences.IsEmpty)
+            return;
+        // Operations share a model and can build it in parallel. A read-only response must not disable writes on a plain request.
+        foreach (var sites in emptyBaseReferences.GroupBy(static x => x.Model))
+        {
+            if (sites.Any(static x => x.Properties is not { Count: > 0 }))
+                continue;
+            var first = sites.First().Properties!;
+            foreach (var field in sites.Key.Properties.Where(static p => p.IsOfKind(CodePropertyKind.Custom)))
+            {
+                if (!first.TryGetValue(field.WireName, out var annotation))
+                    continue;
+                if (annotation.ReadOnly && sites.All(x => x.Properties!.TryGetValue(field.WireName, out var property) && property.ReadOnly))
+                    field.ReadOnly = true;
+                if (annotation.Default is not null && sites.All(x => x.Properties!.TryGetValue(field.WireName, out var property) && JsonNode.DeepEquals(property.Default, annotation.Default)))
+                    SetPropertyDefaultValue(field, annotation);
+            }
+        }
     }
     private CodeTypeBase CreateComposedModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, string suffixForInlineSchema, CodeNamespace codeNamespace, bool isRequestBody, string typeNameForInlineSchema)
     {
@@ -2115,6 +2150,10 @@ public partial class KiotaBuilder
                     TypeDefinition = AddModelDeclarationIfDoesntExist(currentNode, operation, currentSchema, className, shortestNamespace, null),
                     CollectionKind = currentSchema.IsArray() ? CodeTypeBase.CodeTypeCollectionKind.Complex : default
                 };
+                // A partial discriminator mapping can create this member directly, bypassing inherited model creation.
+                if (currentSchema is OpenApiSchemaReference { AllOf.Count: > 0 } reference && declarationType.TypeDefinition is CodeClass member &&
+                    reference.GetEmptyBaseToSkip(reference.AllOf.FlattenSchemaIfRequired(static x => x.AllOf).ToArray()) is not null)
+                    emptyBaseReferences.Add((member, reference.Reference.Properties));
                 if (!unionType.ContainsType(declarationType))
                     unionType.AddType(declarationType);
             }
@@ -3170,6 +3209,7 @@ public partial class KiotaBuilder
         classLifecycles.Clear();
         multipartPropertiesModels.Clear();
         webhookModels.Clear();
+        emptyBaseReferences.Clear();
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Cleaning output directory {Path}")]

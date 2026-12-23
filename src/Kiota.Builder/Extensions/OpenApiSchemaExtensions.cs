@@ -102,22 +102,20 @@ public static class OpenApiSchemaExtensions
     }
     internal static OpenApiSchemaReference? GetEmptyBaseToSkip(this IOpenApiSchema schema, IList<IOpenApiSchema>? flattenedAllOfs = null)
     {
-        if (schema.Discriminator is not null || schema.AllOf is [OpenApiSchema { Discriminator: not null }])
-            return null;
-
         var members = flattenedAllOfs ?? schema.AllOf;
-        var hasProperties = schema.HasAnyProperty();
-        var parent = (hasProperties, members) switch
+        // Properties next to a 3.1 reference can supplement the component's inline member.
+        var component = schema is OpenApiSchemaReference { Target: { } target } ? target : schema;
+        var parent = (component.HasAnyProperty(), members) switch
         {
             (_, [OpenApiSchemaReference reference]) => reference,
-            (false, [OpenApiSchemaReference reference, OpenApiSchema { Properties.Count: > 0, Discriminator: null }]) => reference,
-            (false, [OpenApiSchema { Properties.Count: > 0, Discriminator: null }, OpenApiSchemaReference reference]) => reference,
+            (false, [OpenApiSchemaReference reference, OpenApiSchema { Properties.Count: > 0 }]) => reference,
+            (false, [OpenApiSchema { Properties.Count: > 0 }, OpenApiSchemaReference reference]) => reference,
             _ => null,
         };
         if (!parent.IsEmptyObjectReference())
             return null;
         // An OpenAPI 3.1 reference can supply properties absent from the component in the inheritance index.
-        if (!hasProperties && members is [_])
+        if (!schema.HasAnyProperty() && members is [_])
             return (schema.Type is null or JsonSchemaType.Object) && HasNoOwnObjectShape(schema) ? parent : null;
         return parent;
     }
@@ -481,8 +479,10 @@ public static class OpenApiSchemaExtensions
             if (schema.IsInherited())
             {
                 // ensure we're in an inheritance context and get the discriminator from the parent when available
-                // First check inline schemas
-                if (schema.AllOf?.OfType<OpenApiSchema>().FirstOrDefault(allOfEvaluatorForMappings) is { } allOfEntry)
+                // An empty base and the inline discriminator can share a single wrapper.
+                var members = schema.AllOf is [OpenApiSchema wrapper] && !allOfEvaluatorForMappings(wrapper) && wrapper.GetEmptyBaseToSkip() is not null
+                    ? wrapper.AllOf : schema.AllOf;
+                if (members?.OfType<OpenApiSchema>().FirstOrDefault(allOfEvaluatorForMappings) is { } allOfEntry)
                     return GetDiscriminatorMappings(allOfEntry, inheritanceIndex, lookupKeyInParentMapping);
                 // When looking up the key for a specific schema in its parent's mapping (e.g. a oneOf member),
                 // resolve $ref allOf entries and return only the entry that maps to the current schema.

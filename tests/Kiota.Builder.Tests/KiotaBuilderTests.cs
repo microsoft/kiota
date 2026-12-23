@@ -11031,7 +11031,7 @@ components:
         AssertAccountWithoutBase(model, hasOwner);
         Assert.Single(logger.LogEntries, static entry => entry.level == LogLevel.Warning && entry.message.Contains("crm.entity", StringComparison.Ordinal));
     }
-    private static void AssertAccountWithoutBase(CodeNamespace model, bool hasOwner, bool hasAdditionalData = true)
+    private static CodeClass AssertAccountWithoutBase(CodeNamespace model, bool hasOwner, bool hasAdditionalData = true)
     {
         var account = model.FindChildByName<CodeClass>("account");
         Assert.NotNull(account);
@@ -11049,6 +11049,7 @@ components:
         }
         else
             Assert.Null(entity);
+        return account;
     }
     [Theory]
     [InlineData("{ allOf: [{ $ref: '#/components/schemas/crm.entity' }, { type: object, properties: { name: { type: string } } }] }", "", false, true)]
@@ -11056,6 +11057,9 @@ components:
     [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string }, owner: { $ref: '#/components/schemas/crm.entity' } }", true, true)]
     [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string } }, additionalProperties: false", false, false)]
     [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string } }, additionalProperties: { type: string }", false, true)]
+    [InlineData("{ $ref: '#/components/schemas/crm.entity' }, { type: object, properties: { name: { type: string } }, additionalProperties: false }", "", false, false)]
+    [InlineData("{ allOf: [{ type: object, properties: { name: { type: string } }, additionalProperties: false }, { $ref: '#/components/schemas/crm.entity' }] }", "", false, false)]
+    [InlineData("{ additionalProperties: false, allOf: [{ $ref: '#/components/schemas/crm.entity' }, { type: object, properties: { name: { type: string } } }] }", "", false, false)]
     public async Task KeepsAllOfPropertiesInWrapperOrNextToResponseReferenceAsync(string member, string sibling, bool hasOwner, bool hasAdditionalData)
     {
         await using var stream = await GetDocumentStreamAsync($$"""
@@ -11081,6 +11085,160 @@ components:
         var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
         var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
         AssertAccountWithoutBase(model, hasOwner, hasAdditionalData);
+    }
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task KeepsDiscriminatorOnChildWithEmptyAllOfBaseAsync(bool inlineDiscriminator, bool wrapped)
+    {
+        const string discriminator = "discriminator: { propertyName: kind, mapping: { premium: '#/components/schemas/crm.premiumAccount' } }";
+        const string fields = "type: object, required: [kind], properties: { kind: { type: string }, name: { type: string } }";
+        var inline = inlineDiscriminator ? $"{fields}, {discriminator}" : fields;
+        var members = $"{{ $ref: '#/components/schemas/crm.entity' }}, {{ {inline} }}";
+        if (wrapped)
+            members = $"{{ allOf: [{members}] }}";
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.0.3
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema: { $ref: '#/components/schemas/crm.account' }
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.account:
+                  type: object
+                  {{(inlineDiscriminator ? "" : discriminator)}}
+                  allOf: [{{members}}]
+                crm.premiumAccount:
+                  type: object
+                  allOf: [{ $ref: '#/components/schemas/crm.account' }]
+                  properties: { discount: { type: number } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var account = AssertAccountWithoutBase(model, hasOwner: false);
+        Assert.Contains(account.Properties, static p => p.Name == "kind");
+        Assert.Equal("kind", account.DiscriminatorInformation.DiscriminatorPropertyName);
+        var mapping = Assert.Single(account.DiscriminatorInformation.DiscriminatorMappings, static m => m.Key == "premium");
+        var premium = Assert.IsType<CodeClass>(mapping.Value.TypeDefinition);
+        Assert.Same(model.FindChildByName<CodeClass>("premiumAccount"), premium);
+        Assert.Same(account, premium.StartBlock.Inherits?.TypeDefinition);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeepsOverlappingPropertiesNextToAllOfResponseReferenceAsync(bool inlineProperties)
+    {
+        const string properties = "properties: { name: { type: string }, id: { type: string, format: uuid }, state: { type: string, readOnly: true }, active: { type: boolean } }";
+        var child = inlineProperties ? $"  - {{ type: object, {properties} }}" : properties;
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/crm.account'
+                            properties:
+                              name: { type: string, readOnly: true }
+                              id: { readOnly: true }
+                              state: { type: string, default: pending }
+                              country: { type: string, default: US }
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.account:
+                  type: object
+                  allOf:
+                    - $ref: '#/components/schemas/crm.entity'
+                  {{child}}
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var account = AssertAccountWithoutBase(model, hasOwner: false);
+        var name = Assert.Single(account.Properties, static p => p.Name == "name");
+        Assert.Equal("string", name.Type.Name);
+        Assert.True(name.ReadOnly);
+        var id = Assert.Single(account.Properties, static p => p.Name == "id");
+        Assert.Equal("Guid", id.Type.Name);
+        Assert.True(id.ReadOnly);
+        var state = Assert.Single(account.Properties, static p => p.Name == "state");
+        Assert.True(state.ReadOnly);
+        Assert.Equal("\"pending\"", state.DefaultValue);
+        Assert.Contains(account.Properties, static p => p.Name == "active");
+        Assert.Equal("\"US\"", Assert.Single(account.Properties, static p => p.Name == "country").DefaultValue);
+        var component = document.Components.Schemas["crm.account"];
+        var original = inlineProperties ? component.AllOf[1].Properties : component.Properties;
+        Assert.False(original["name"].ReadOnly);
+        Assert.False(original["id"].ReadOnly);
+        Assert.Null(original["state"].Default);
+        Assert.DoesNotContain("country", original.Keys);
+    }
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    [InlineData(false, "oneOf")]
+    [InlineData(false, "anyOf")]
+    public async Task UsesSharedAllOfPropertyAnnotationsOnlyWhenRequestAndResponseAgreeAsync(bool annotatedRequest, string composition)
+    {
+        const string annotations = ", properties: { name: { type: string, readOnly: true, default: pending } }";
+        var request = $"{{ $ref: '#/components/schemas/crm.account'{(annotatedRequest ? annotations : "")} }}";
+        if (!string.IsNullOrEmpty(composition))
+            request = $"{{ {composition}: [{request}, {{ $ref: '#/components/schemas/crm.other' }}], discriminator: {{ propertyName: kind, mapping: {{ other: '#/components/schemas/crm.other' }} }} }}";
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                post:
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema: {{request}}
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema: { $ref: '#/components/schemas/crm.account'{{annotations}} }
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.other: { type: object, properties: { kind: { type: string } } }
+                crm.account:
+                  type: object
+                  allOf: [{ $ref: '#/components/schemas/crm.entity' }]
+                  properties: { kind: { type: string }, name: { type: string, default: local } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var account = AssertAccountWithoutBase(model, hasOwner: false);
+        var requestBuilder = model.FindChildByName<CodeClass>("AccountsRequestBuilder");
+        Assert.NotNull(requestBuilder);
+        var method = Assert.Single(requestBuilder.Methods, static m => m.IsOfKind(CodeMethodKind.RequestExecutor));
+        var body = Assert.Single(method.Parameters, static p => p.IsOfKind(CodeParameterKind.RequestBody));
+        Assert.Contains(body.Type.AllTypes, t => t.TypeDefinition == account);
+        Assert.Same(account, Assert.IsType<CodeType>(method.ReturnType).TypeDefinition);
+        var name = Assert.Single(account.Properties, static p => p.Name == "name");
+        Assert.Equal(annotatedRequest, name.ReadOnly);
+        Assert.Equal(annotatedRequest ? "\"pending\"" : "\"local\"", name.DefaultValue);
     }
     [Theory]
     [InlineData("oneOf")]
@@ -11208,6 +11366,7 @@ components:
     }
     [Theory]
     [InlineData("title: Entity", true)]
+    [InlineData("discriminator: { propertyName: kind }", false)]
     [InlineData("patternProperties: { '^x': { type: string } }", false)]
     [InlineData("unevaluatedProperties: false", false)]
     [InlineData("unevaluatedProperties: { type: number }", false)]
