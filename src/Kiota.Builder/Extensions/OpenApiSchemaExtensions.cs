@@ -80,31 +80,46 @@ public static class OpenApiSchemaExtensions
     {
         // OpenAPI 3.1 allows properties and constraints next to $ref. The reference exposes these along with its target's keywords.
         return schema is OpenApiSchemaReference { Target: OpenApiSchema { Type: JsonSchemaType.Object }, Type: JsonSchemaType.Object } reference &&
-            !reference.HasAnyProperty() && reference.Items is null && reference.Enum is not { Count: > 0 } &&
-            string.IsNullOrEmpty(reference.Format) && string.IsNullOrEmpty(reference.DynamicRef) && string.IsNullOrEmpty(reference.DynamicAnchor) &&
-            reference.Discriminator is null && reference.Const is null &&
-            reference.AllOf is not { Count: > 0 } && reference.AnyOf is not { Count: > 0 } && reference.OneOf is not { Count: > 0 } &&
-            reference.Not is null && reference.If is null && reference.Then is null && reference.Else is null &&
-            reference.Required is not { Count: > 0 } && reference.MinProperties is null && reference.MaxProperties is null &&
-            reference.AdditionalPropertiesAllowed && reference.AdditionalProperties is null &&
-            reference.UnevaluatedProperties && reference.UnevaluatedPropertiesSchema is null &&
-            reference.PatternProperties is not { Count: > 0 } && reference.PropertyNames is null &&
-            reference.DependentRequired is not { Count: > 0 } && reference.DependentSchemas is not { Count: > 0 };
+            reference.AllOf is not { Count: > 0 } && HasNoOwnObjectShape(reference);
     }
-    internal static OpenApiSchemaReference? GetEmptyBaseToSkip(this IOpenApiSchema schema)
+    private static bool HasNoOwnObjectShape(IOpenApiSchema schema)
     {
-        if (schema.Discriminator is not null)
+        if (schema.HasAnyProperty())
+            return false;
+        // OpenAPI.NET exposes these 3.1 keywords only on the concrete schema and reference types.
+        if (schema is not OpenApiSchema { If: null, Then: null, Else: null, UnevaluatedPropertiesSchema: null, PropertyNames: null, DependentSchemas: not { Count: > 0 } } &&
+            schema is not OpenApiSchemaReference { If: null, Then: null, Else: null, UnevaluatedPropertiesSchema: null, PropertyNames: null, DependentSchemas: not { Count: > 0 } })
+            return false;
+        return schema.Items is null && schema.Enum is not { Count: > 0 } &&
+            string.IsNullOrEmpty(schema.Format) && string.IsNullOrEmpty(schema.DynamicRef) && string.IsNullOrEmpty(schema.DynamicAnchor) &&
+            schema.Discriminator is null && schema.Const is null &&
+            schema.AnyOf is not { Count: > 0 } && schema.OneOf is not { Count: > 0 } &&
+            schema.Not is null &&
+            schema.Required is not { Count: > 0 } && schema.MinProperties is null && schema.MaxProperties is null &&
+            schema.AdditionalPropertiesAllowed && schema.AdditionalProperties is null &&
+            schema.UnevaluatedProperties && schema.PatternProperties is not { Count: > 0 } &&
+            schema.DependentRequired is not { Count: > 0 };
+    }
+    internal static OpenApiSchemaReference? GetEmptyBaseToSkip(this IOpenApiSchema schema, IList<IOpenApiSchema>? flattenedAllOfs = null)
+    {
+        if (schema.Discriminator is not null || schema.AllOf is [OpenApiSchema { Discriminator: not null }])
             return null;
 
-        // Only these two forms recurse into the base to build a model with its own properties.
-        var parent = (schema.HasAnyProperty(), schema.AllOf) switch
+        var members = flattenedAllOfs ?? schema.AllOf;
+        var hasProperties = schema.HasAnyProperty();
+        var parent = (hasProperties, members) switch
         {
-            (true, [OpenApiSchemaReference reference]) => reference,
+            (_, [OpenApiSchemaReference reference]) => reference,
             (false, [OpenApiSchemaReference reference, OpenApiSchema { Properties.Count: > 0, Discriminator: null }]) => reference,
             (false, [OpenApiSchema { Properties.Count: > 0, Discriminator: null }, OpenApiSchemaReference reference]) => reference,
             _ => null,
         };
-        return parent.IsEmptyObjectReference() ? parent : null;
+        if (!parent.IsEmptyObjectReference())
+            return null;
+        // An OpenAPI 3.1 reference can supply properties absent from the component in the inheritance index.
+        if (!hasProperties && members is [_])
+            return (schema.Type is null or JsonSchemaType.Object) && HasNoOwnObjectShape(schema) ? parent : null;
+        return parent;
     }
     internal static bool IsNullOnly(this IOpenApiSchema? schema)
     {

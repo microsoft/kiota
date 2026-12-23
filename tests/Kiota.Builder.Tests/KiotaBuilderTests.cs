@@ -11028,11 +11028,18 @@ components:
         var builder = new KiotaBuilder(logger, new GenerationConfiguration(), _httpClient);
         var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
         var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        AssertAccountWithoutBase(model, hasOwner);
+        Assert.Single(logger.LogEntries, static entry => entry.level == LogLevel.Warning && entry.message.Contains("crm.entity", StringComparison.Ordinal));
+    }
+    private static void AssertAccountWithoutBase(CodeNamespace model, bool hasOwner, bool hasAdditionalData = true)
+    {
         var account = model.FindChildByName<CodeClass>("account");
         Assert.NotNull(account);
         Assert.Equal("ApiSdk.models.crm", account.Parent.Name, StringComparer.OrdinalIgnoreCase);
         Assert.Null(account.StartBlock.Inherits);
         Assert.Contains(account.Properties, static p => p.Name == "name");
+        Assert.Equal(hasAdditionalData, account.Properties.Any(static p => p.IsOfKind(CodePropertyKind.AdditionalData)));
+        Assert.Equal(hasAdditionalData, account.StartBlock.Implements.Any(static t => t.Name == KiotaBuilder.AdditionalHolderInterface));
         var entity = model.FindChildByName<CodeClass>("entity");
         if (hasOwner)
         {
@@ -11042,7 +11049,90 @@ components:
         }
         else
             Assert.Null(entity);
-        Assert.Single(logger.LogEntries, static entry => entry.level == LogLevel.Warning && entry.message.Contains("crm.entity", StringComparison.Ordinal));
+    }
+    [Theory]
+    [InlineData("{ allOf: [{ $ref: '#/components/schemas/crm.entity' }, { type: object, properties: { name: { type: string } } }] }", "", false, true)]
+    [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string } }", false, true)]
+    [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string }, owner: { $ref: '#/components/schemas/crm.entity' } }", true, true)]
+    [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string } }, additionalProperties: false", false, false)]
+    [InlineData("{ $ref: '#/components/schemas/crm.entity' }", ", properties: { name: { type: string } }, additionalProperties: { type: string }", false, true)]
+    public async Task KeepsAllOfPropertiesInWrapperOrNextToResponseReferenceAsync(string member, string sibling, bool hasOwner, bool hasAdditionalData)
+    {
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema: { $ref: '#/components/schemas/crm.account'{{sibling}} }
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.account:
+                  type: object
+                  allOf: [{{member}}]
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        AssertAccountWithoutBase(model, hasOwner, hasAdditionalData);
+    }
+    [Theory]
+    [InlineData("oneOf")]
+    [InlineData("anyOf")]
+    public async Task KeepsDiscriminatorMappingToModelWithEmptyAllOfBaseAsync(string composition)
+    {
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.0.3
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema: { $ref: '#/components/schemas/crm.result' }
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.result:
+                  {{composition}}:
+                    - $ref: '#/components/schemas/crm.account'
+                    - $ref: '#/components/schemas/crm.other'
+                  discriminator:
+                    propertyName: kind
+                    mapping:
+                      account: '#/components/schemas/crm.account'
+                      other: '#/components/schemas/crm.other'
+                crm.other: { type: object, properties: { kind: { type: string } } }
+                crm.account:
+                  type: object
+                  allOf:
+                    - $ref: '#/components/schemas/crm.entity'
+                    - type: object
+                      properties: { kind: { type: string }, name: { type: string } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var requestBuilder = model.FindChildByName<CodeClass>("AccountsRequestBuilder");
+        Assert.NotNull(requestBuilder);
+        var executor = Assert.Single(requestBuilder.Methods, static m => m.IsOfKind(CodeMethodKind.RequestExecutor));
+        var response = Assert.IsAssignableFrom<CodeComposedTypeBase>(executor.ReturnType);
+        Assert.Equal("kind", response.DiscriminatorInformation.DiscriminatorPropertyName);
+        var mappings = response.DiscriminatorInformation.DiscriminatorMappings;
+        var account = Assert.IsType<CodeClass>(Assert.Single(mappings, static m => m.Key == "account").Value.TypeDefinition);
+        Assert.Same(model.FindChildByName<CodeClass>("account"), account);
+        Assert.Null(account.StartBlock.Inherits);
+        Assert.Contains(account.Properties, static p => p.Name == "name");
+        Assert.Same(model.FindChildByName<CodeClass>("other"), Assert.Single(mappings, static m => m.Key == "other").Value.TypeDefinition);
     }
     [Theory]
     [InlineData("")]

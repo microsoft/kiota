@@ -1949,7 +1949,7 @@ public partial class KiotaBuilder
             (true, { Length: 0 }, { Length: 0 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema, className, shortestNamespace),
             // Some OData descriptions reference an empty object at the root of the hierarchy.
-            (_, _, { Length: 1 }, _) when TrySkipEmptyBase(schema, className, isViaDiscriminator) is { } childSchema =>
+            (_, _, { Length: 1 }, _) when TrySkipEmptyBase(schema, className, flattenedAllOfs) is { } childSchema =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, childSchema, className, shortestNamespace),
             // inline schema + referenced schema
             (false, { Length: > 0 }, { Length: 1 }, _) =>
@@ -2004,18 +2004,27 @@ public partial class KiotaBuilder
             AddDynamicBindingTypeParameters(schema, currentClass);
         return currentClass;
     }
-    private IOpenApiSchema? TrySkipEmptyBase(IOpenApiSchema schema, string className, bool isViaDiscriminator)
+    private IOpenApiSchema? TrySkipEmptyBase(IOpenApiSchema schema, string className, IOpenApiSchema[] flattenedAllOfs)
     {
-        if (schema.GetEmptyBaseToSkip() is not { } baseSchema)
+        if (schema.GetEmptyBaseToSkip(flattenedAllOfs) is not { } baseSchema)
             return null;
 
-        // The implicit discriminator mapping points back to the model we are already building.
-        if (isViaDiscriminator && (schema.GetReferenceId() is not { } id || !schemasBeingProcessedForDiscriminators.Value!.Contains(id)))
+        // The implicit self mapping resolves the original component without properties supplied at the reference site.
+        var isSelfMapping = schema.GetReferenceId() is { } id && schemasBeingProcessedForDiscriminators.Value!.Contains(id);
+        if (!isSelfMapping && flattenedAllOfs.Length == 1 && !schema.HasAnyProperty())
             return null;
-
-        if (!isViaDiscriminator)
+        if (!isSelfMapping)
             LogSkippingEmptyBase(baseSchema.GetReferenceId().CleanupDescription(), className);
-        return schema.MergeAllOfSchemaEntries([baseSchema]);
+        var childSchema = schema.MergeAllOfSchemaEntries([baseSchema]);
+        // Merging copies the component, so preserve the effective properties at the OpenAPI 3.1 reference site.
+        if (childSchema is OpenApiSchema child && schema is OpenApiSchemaReference reference)
+        {
+            if (reference.Reference.Properties is { Count: > 0 } properties)
+                child.TryAddProperties(properties);
+            child.AdditionalPropertiesAllowed = reference.AdditionalPropertiesAllowed;
+            child.AdditionalProperties = reference.AdditionalProperties;
+        }
+        return childSchema;
     }
     private CodeTypeBase CreateComposedModelDeclaration(OpenApiUrlTreeNode currentNode, IOpenApiSchema schema, OpenApiOperation? operation, string suffixForInlineSchema, CodeNamespace codeNamespace, bool isRequestBody, string typeNameForInlineSchema)
     {
