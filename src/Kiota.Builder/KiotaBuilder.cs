@@ -1950,7 +1950,7 @@ public partial class KiotaBuilder
             (true, { Length: 0 }, { Length: 0 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema, className, shortestNamespace),
             // Some OData descriptions reference an empty object at the root of the hierarchy.
-            (_, _, { Length: 1 }, _) when TryAddModelWithoutEmptyBase(currentNode, operation, schema, className, shortestNamespace, flattenedAllOfs) is { } child => child,
+            (_, _, { Length: 1 }, _) when TryAddModelWithoutEmptyBase(currentNode, operation, schema, className, shortestNamespace, flattenedAllOfs, isViaDiscriminator) is { } child => child,
             // inline schema + referenced schema
             (false, { Length: > 0 }, { Length: 1 }, _) =>
                 AddModelDeclarationIfDoesntExist(currentNode, operation, schema.MergeAllOfSchemaEntries([.. referencedSchemas], static x => x is not null)!, className, shortestNamespace, CreateInheritedModelDeclaration(currentNode, referencedSchemas[0], operation, classNameSuffix, codeNamespace, isRequestBody, string.Empty)),
@@ -2004,8 +2004,9 @@ public partial class KiotaBuilder
             AddDynamicBindingTypeParameters(schema, currentClass);
         return currentClass;
     }
-    private readonly ConcurrentBag<(CodeClass Model, IDictionary<string, IOpenApiSchema>? Properties)> emptyBaseReferences = [];
-    private CodeElement? TryAddModelWithoutEmptyBase(OpenApiUrlTreeNode currentNode, OpenApiOperation? operation, IOpenApiSchema schema, string className, CodeNamespace currentNamespace, IOpenApiSchema[] flattenedAllOfs)
+    private readonly record struct EmptyBaseReference(CodeClass Model, JsonSchemaReference Site, OpenApiUrlTreeNode Node);
+    private readonly ConcurrentBag<EmptyBaseReference> emptyBaseReferences = [];
+    private CodeElement? TryAddModelWithoutEmptyBase(OpenApiUrlTreeNode currentNode, OpenApiOperation? operation, IOpenApiSchema schema, string className, CodeNamespace currentNamespace, IOpenApiSchema[] flattenedAllOfs, bool isViaDiscriminator)
     {
         if (schema.GetEmptyBaseToSkip(flattenedAllOfs) is not { } baseSchema)
             return null;
@@ -2036,9 +2037,49 @@ public partial class KiotaBuilder
             child.AdditionalProperties = null;
         }
         var declaration = AddModelDeclarationIfDoesntExist(currentNode, operation, child, className, currentNamespace);
-        if (!isSelfMapping && reference is not null && declaration is CodeClass model)
-            emptyBaseReferences.Add((model, reference.Reference.Properties));
+        // Synthetic discriminator lookups have no reference-site annotations.
+        if (!isSelfMapping && !isViaDiscriminator && reference is not null && declaration is CodeClass model)
+            emptyBaseReferences.Add(new(model, reference.Reference, currentNode));
         return declaration;
+    }
+    private void ApplyEmptyBaseDiscriminator(IGrouping<CodeClass, EmptyBaseReference> sites)
+    {
+        var sources = sites.Where(static x => x.Site.Discriminator is { PropertyName.Length: > 0 }).ToArray();
+        if (sources.Length == 0)
+            return;
+        // A subtype can build this model before the annotated reference is visited.
+        // Update its existing factory once all operations have finished creating models.
+        var model = sites.Key;
+        var propertyName = sources[0].Site.Discriminator!.PropertyName!;
+        var info = model.DiscriminatorInformation;
+        if ((!string.IsNullOrEmpty(info.DiscriminatorPropertyName) && info.DiscriminatorPropertyName != propertyName) ||
+            sources.Any(x => x.Site.Discriminator!.PropertyName != propertyName))
+            return;
+        var ns = model.GetImmediateParentOfType<CodeNamespace>();
+        if (!model.Properties.Any(p => p.WireName == propertyName))
+        {
+            foreach (var source in sources)
+                if (source.Site.Properties?.TryGetValue(propertyName, out var field) == true)
+                {
+                    var missing = new OpenApiSchema { Properties = new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal) { [propertyName] = field } };
+                    CreatePropertiesForModelClass(source.Node, missing, ns, model);
+                    break;
+                }
+        }
+        info.DiscriminatorPropertyName = propertyName;
+        // Keep component mappings and ignore conflicting aliases regardless of operation order.
+        var aliases = sources.Where(static x => x.Site.Discriminator!.Mapping is { Count: > 0 })
+                             .SelectMany(static x => x.Site.Discriminator!.Mapping!)
+                             .Where(static x => !string.IsNullOrEmpty(x.Key))
+                             .GroupBy(static x => x.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var alias in aliases)
+        {
+            if (info.GetDiscriminatorMappingValue(alias.Key) is not null || alias.First().Value.Reference.Id is not { Length: > 0 } id ||
+                alias.Any(x => x.Key != alias.Key || x.Value.Reference.Id != id))
+                continue;
+            if (GetCodeTypeForMapping(sources[0].Node, id, ns, model, null) is { TypeDefinition: CodeClass derived } type && derived.DerivesFrom(model))
+                info.AddDiscriminatorMapping(alias.Key, type);
+        }
     }
     private void ApplyEmptyBaseReferenceAnnotations()
     {
@@ -2047,16 +2088,17 @@ public partial class KiotaBuilder
         // Operations share a model and can build it in parallel. A read-only response must not disable writes on a plain request.
         foreach (var sites in emptyBaseReferences.GroupBy(static x => x.Model))
         {
-            if (sites.Any(static x => x.Properties is not { Count: > 0 }))
+            ApplyEmptyBaseDiscriminator(sites);
+            if (sites.Any(static x => x.Site.Properties is not { Count: > 0 }))
                 continue;
-            var first = sites.First().Properties!;
+            var first = sites.First().Site.Properties!;
             foreach (var field in sites.Key.Properties.Where(static p => p.IsOfKind(CodePropertyKind.Custom)))
             {
                 if (!first.TryGetValue(field.WireName, out var annotation))
                     continue;
-                if (annotation.ReadOnly && sites.All(x => x.Properties!.TryGetValue(field.WireName, out var property) && property.ReadOnly))
+                if (annotation.ReadOnly && sites.All(x => x.Site.Properties!.TryGetValue(field.WireName, out var property) && property.ReadOnly))
                     field.ReadOnly = true;
-                if (annotation.Default is not null && sites.All(x => x.Properties!.TryGetValue(field.WireName, out var property) && JsonNode.DeepEquals(property.Default, annotation.Default)))
+                if (annotation.Default is not null && sites.All(x => x.Site.Properties!.TryGetValue(field.WireName, out var property) && JsonNode.DeepEquals(property.Default, annotation.Default)))
                     SetPropertyDefaultValue(field, annotation);
             }
         }
@@ -2153,7 +2195,7 @@ public partial class KiotaBuilder
                 // A partial discriminator mapping can create this member directly, bypassing inherited model creation.
                 if (currentSchema is OpenApiSchemaReference { AllOf.Count: > 0 } reference && declarationType.TypeDefinition is CodeClass member &&
                     reference.GetEmptyBaseToSkip(reference.AllOf.FlattenSchemaIfRequired(static x => x.AllOf).ToArray()) is not null)
-                    emptyBaseReferences.Add((member, reference.Reference.Properties));
+                    emptyBaseReferences.Add(new(member, reference.Reference, currentNode));
                 if (!unionType.ContainsType(declarationType))
                     unionType.AddType(declarationType);
             }

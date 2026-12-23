@@ -11125,13 +11125,134 @@ components:
         var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
         var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
         var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        AssertPremiumAccountMapping(model);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeepsDiscriminatorNextToAllOfReferenceAsync(bool subtypeFirst)
+    {
+        const string post = "post: { responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/crm.premiumAccount' } } } } } }";
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                {{(subtypeFirst ? post : "")}}
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema:
+                            $ref: '#/components/schemas/crm.account'
+                            required: [kind]
+                            properties: { kind: { type: string } }
+                            discriminator:
+                              propertyName: kind
+                              mapping:
+                                premium: '#/components/schemas/crm.premiumAccount'
+                                '': '#/components/schemas/crm.premiumAccount'
+                {{(subtypeFirst ? "" : post)}}
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.account:
+                  type: object
+                  allOf: [{ $ref: '#/components/schemas/crm.entity' }]
+                  properties: { name: { type: string } }
+                crm.premiumAccount:
+                  type: object
+                  allOf: [{ $ref: '#/components/schemas/crm.account' }]
+                  properties: { discount: { type: number } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        AssertPremiumAccountMapping(model);
+        Assert.Null(document.Components.Schemas["crm.account"].Discriminator);
+    }
+    private static void AssertPremiumAccountMapping(CodeNamespace model)
+    {
         var account = AssertAccountWithoutBase(model, hasOwner: false);
-        Assert.Contains(account.Properties, static p => p.Name == "kind");
+        Assert.Single(account.Properties, static p => p.Name == "kind");
+        Assert.Single(account.Methods, static m => m.IsOfKind(CodeMethodKind.Factory));
         Assert.Equal("kind", account.DiscriminatorInformation.DiscriminatorPropertyName);
         var mapping = Assert.Single(account.DiscriminatorInformation.DiscriminatorMappings, static m => m.Key == "premium");
         var premium = Assert.IsType<CodeClass>(mapping.Value.TypeDefinition);
         Assert.Same(model.FindChildByName<CodeClass>("premiumAccount"), premium);
         Assert.Same(account, premium.StartBlock.Inherits?.TypeDefinition);
+    }
+    [Theory]
+    [InlineData("category", "premiumAccount")]
+    [InlineData("kind", "goldAccount")]
+    public async Task IgnoresConflictingDiscriminatorsOnSharedAllOfReferencesAsync(string otherName, string otherTarget)
+    {
+        static string Response(string property, string target) =>
+            $$"""{ description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/crm.account', discriminator: { propertyName: {{property}}, mapping: { premium: '#/components/schemas/crm.{{target}}' } } } } } }""";
+        await using var stream = await GetDocumentStreamAsync($$"""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200': {{Response("kind", "premiumAccount")}}
+                post:
+                  responses:
+                    '200': {{Response(otherName, otherTarget)}}
+            components:
+              schemas:
+                crm.entity: { type: object }
+                crm.account:
+                  type: object
+                  allOf: [{ $ref: '#/components/schemas/crm.entity' }]
+                  properties: { name: { type: string }, kind: { type: string }, category: { type: string } }
+                crm.premiumAccount: { type: object, allOf: [{ $ref: '#/components/schemas/crm.account' }], properties: { discount: { type: number } } }
+                crm.goldAccount: { type: object, allOf: [{ $ref: '#/components/schemas/crm.account' }], properties: { points: { type: integer } } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var account = AssertAccountWithoutBase(model, hasOwner: false);
+        Assert.Equal(otherName == "kind" ? "kind" : "", account.DiscriminatorInformation.DiscriminatorPropertyName);
+        Assert.Null(account.DiscriminatorInformation.GetDiscriminatorMappingValue("premium"));
+    }
+    [Fact]
+    public async Task KeepsImplicitDiscriminatorMappingsOnNonemptyIntersectionAsync()
+    {
+        await using var stream = await GetDocumentStreamAsync("""
+            openapi: 3.1.0
+            info: { title: Accounts, version: '1' }
+            paths:
+              /accounts:
+                get:
+                  responses:
+                    '200':
+                      description: OK
+                      content:
+                        application/json:
+                          schema: { $ref: '#/components/schemas/account' }
+            components:
+              schemas:
+                entity:
+                  type: object
+                  properties: { kind: { type: string } }
+                  discriminator: { propertyName: kind, mapping: { contact: '#/components/schemas/contact' } }
+                contact: { type: object, allOf: [{ $ref: '#/components/schemas/entity' }], properties: { email: { type: string } } }
+                named: { type: object, properties: { name: { type: string } } }
+                account: { type: object, allOf: [{ $ref: '#/components/schemas/entity' }, { $ref: '#/components/schemas/named' }] }
+                premium: { type: object, allOf: [{ $ref: '#/components/schemas/account' }], properties: { discount: { type: number } } }
+            """);
+        var builder = new KiotaBuilder(NullLogger<KiotaBuilder>.Instance, new GenerationConfiguration(), _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var model = builder.CreateSourceModel(builder.CreateUriSpace(document));
+        var account = model.FindChildByName<CodeClass>("account");
+        Assert.NotNull(account);
+        var mapping = Assert.Single(account.DiscriminatorInformation.DiscriminatorMappings);
+        Assert.Equal("premium", mapping.Key);
+        Assert.Same(model.FindChildByName<CodeClass>("premium"), mapping.Value.TypeDefinition);
     }
     [Theory]
     [InlineData(false)]
@@ -11190,16 +11311,23 @@ components:
         Assert.DoesNotContain("country", original.Keys);
     }
     [Theory]
-    [InlineData(false, "")]
-    [InlineData(true, "")]
-    [InlineData(false, "oneOf")]
-    [InlineData(false, "anyOf")]
-    public async Task UsesSharedAllOfPropertyAnnotationsOnlyWhenRequestAndResponseAgreeAsync(bool annotatedRequest, string composition)
+    [InlineData(false, "", false)]
+    [InlineData(true, "", false)]
+    [InlineData(false, "oneOf", false)]
+    [InlineData(false, "anyOf", false)]
+    [InlineData(false, "oneOf", true)]
+    [InlineData(false, "anyOf", true)]
+    [InlineData(true, "oneOf", true)]
+    [InlineData(true, "anyOf", true)]
+    public async Task UsesSharedAllOfPropertyAnnotationsOnlyWhenRequestAndResponseAgreeAsync(bool annotatedRequest, string composition, bool mapsAccount)
     {
         const string annotations = ", properties: { name: { type: string, readOnly: true, default: pending } }";
         var request = $"{{ $ref: '#/components/schemas/crm.account'{(annotatedRequest ? annotations : "")} }}";
         if (!string.IsNullOrEmpty(composition))
-            request = $"{{ {composition}: [{request}, {{ $ref: '#/components/schemas/crm.other' }}], discriminator: {{ propertyName: kind, mapping: {{ other: '#/components/schemas/crm.other' }} }} }}";
+        {
+            var mapping = mapsAccount ? "account: '#/components/schemas/crm.account', " : "";
+            request = $"{{ {composition}: [{request}, {{ $ref: '#/components/schemas/crm.other' }}], discriminator: {{ propertyName: kind, mapping: {{ {mapping}other: '#/components/schemas/crm.other' }} }} }}";
+        }
         await using var stream = await GetDocumentStreamAsync($$"""
             openapi: 3.1.0
             info: { title: Accounts, version: '1' }
