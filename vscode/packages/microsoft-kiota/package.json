@@ -520,7 +520,7 @@
     "@types/sinon": "^22.0.2",
     "@types/vscode": "^1.146.0",
     "@vscode/test-cli": "^0.0.16",
-    "@vscode/test-electron": "^3.1.0",
+    "@vscode/test-electron": "^4.0.0",
     "chai": "^6.3.0",
     "mocha": "^12.0.3",
     "sinon": "^22.1.0",
