@@ -8770,6 +8770,248 @@ components:
         Assert.Equal("The file URL for the icon.", iconProperty.Documentation.DescriptionTemplate);
     }
     [Fact]
+    public async Task EnumDescriptionIgnoresReferenceLevelDescriptionAsync()
+    {
+        // Regression test for https://github.com/microsoft/kiota/issues/8788
+        var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
+        await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
+info:
+  title: Repro
+  version: '1'
+paths:
+  /orders:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '204':
+          description: Created
+  /invoices:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+components:
+  schemas:
+    OrderInput:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/Size'
+          description: 'The size to order.'
+    Invoice:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/Size'
+          description: 'The size billed on the invoice.'
+    Size:
+      type: string
+      enum:
+        - small
+        - large");
+        var mockLogger = new Mock<ILogger<KiotaBuilder>>();
+        var builder = new KiotaBuilder(mockLogger.Object, new GenerationConfiguration { ClientClassName = "Client", OpenAPIFilePath = tempFilePath }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(fs, cancellationToken: TestContext.Current.CancellationToken);
+        var node = builder.CreateUriSpace(document);
+        var codeModel = builder.CreateSourceModel(node);
+
+        var sizeEnum = codeModel.FindChildByName<CodeEnum>("Size");
+        Assert.NotNull(sizeEnum);
+        Assert.Empty(sizeEnum.Documentation.DescriptionTemplate);
+
+        var orderInputClass = codeModel.FindChildByName<CodeClass>("OrderInput");
+        Assert.NotNull(orderInputClass);
+        var orderSizeProperty = orderInputClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(orderSizeProperty);
+        Assert.Equal("The size to order.", orderSizeProperty.Documentation.DescriptionTemplate);
+
+        var invoiceClass = codeModel.FindChildByName<CodeClass>("Invoice");
+        Assert.NotNull(invoiceClass);
+        var invoiceSizeProperty = invoiceClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(invoiceSizeProperty);
+        Assert.Equal("The size billed on the invoice.", invoiceSizeProperty.Documentation.DescriptionTemplate);
+    }
+    [Fact]
+    public async Task EnumDescriptionUsesReferenceTargetDescriptionAsync()
+    {
+        // Regression test for https://github.com/microsoft/kiota/issues/8788
+        var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
+        await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
+info:
+  title: Repro
+  version: '1'
+paths:
+  /orders:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '204':
+          description: Created
+  /invoices:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+components:
+  schemas:
+    OrderInput:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/Size'
+          description: 'The size to order.'
+    Invoice:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/Size'
+          description: 'The size billed on the invoice.'
+    Size:
+      type: string
+      description: 'Available sizes.'
+      enum:
+        - small
+        - large");
+        var mockLogger = new Mock<ILogger<KiotaBuilder>>();
+        var builder = new KiotaBuilder(mockLogger.Object, new GenerationConfiguration { ClientClassName = "Client", OpenAPIFilePath = tempFilePath }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(fs, cancellationToken: TestContext.Current.CancellationToken);
+        var node = builder.CreateUriSpace(document);
+        var codeModel = builder.CreateSourceModel(node);
+
+        var sizeEnum = codeModel.FindChildByName<CodeEnum>("Size");
+        Assert.NotNull(sizeEnum);
+        Assert.Equal("Available sizes.", sizeEnum.Documentation.DescriptionTemplate);
+
+        var orderInputClass = codeModel.FindChildByName<CodeClass>("OrderInput");
+        Assert.NotNull(orderInputClass);
+        var orderSizeProperty = orderInputClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(orderSizeProperty);
+        Assert.Equal("The size to order.", orderSizeProperty.Documentation.DescriptionTemplate);
+
+        var invoiceClass = codeModel.FindChildByName<CodeClass>("Invoice");
+        Assert.NotNull(invoiceClass);
+        var invoiceSizeProperty = invoiceClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(invoiceSizeProperty);
+        Assert.Equal("The size billed on the invoice.", invoiceSizeProperty.Documentation.DescriptionTemplate);
+    }
+    [Fact]
+    public async Task ModelClassAndEnumDescriptionsUseRecursiveTargetForChainedReferencesAsync()
+    {
+        var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
+        await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
+info:
+  title: Chained ref repro
+  version: '1'
+paths:
+  /orders:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '204':
+          description: Created
+  /invoices:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+components:
+  schemas:
+    OrderInput:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/SizeAlias'
+          description: 'The size to order.'
+        file:
+          $ref: '#/components/schemas/FileAlias'
+          description: 'The file to upload.'
+    Invoice:
+      type: object
+      properties:
+        size:
+          $ref: '#/components/schemas/SizeAlias'
+          description: 'The size billed on the invoice.'
+        file:
+          $ref: '#/components/schemas/FileAlias'
+          description: 'The file attached to the invoice.'
+    SizeAlias:
+      $ref: '#/components/schemas/Size'
+      description: 'Intermediate size alias description.'
+    Size:
+      type: string
+      description: 'Available sizes.'
+      enum:
+        - small
+        - large
+    FileAlias:
+      $ref: '#/components/schemas/InternalFile'
+      description: 'Intermediate file alias description.'
+    InternalFile:
+      type: object
+      description: 'Details about an internally hosted file.'
+      properties:
+        url:
+          type: string");
+        var mockLogger = new Mock<ILogger<KiotaBuilder>>();
+        var builder = new KiotaBuilder(mockLogger.Object, new GenerationConfiguration { ClientClassName = "Client", OpenAPIFilePath = tempFilePath }, _httpClient);
+        var document = await builder.CreateOpenApiDocumentAsync(fs, cancellationToken: TestContext.Current.CancellationToken);
+        var node = builder.CreateUriSpace(document);
+        var codeModel = builder.CreateSourceModel(node);
+
+        var sizeEnum = codeModel.FindChildByName<CodeEnum>("SizeAlias");
+        Assert.NotNull(sizeEnum);
+        Assert.Equal("Available sizes.", sizeEnum.Documentation.DescriptionTemplate);
+
+        var fileClass = codeModel.FindChildByName<CodeClass>("FileAlias");
+        Assert.NotNull(fileClass);
+        Assert.Equal("Details about an internally hosted file.", fileClass.Documentation.DescriptionTemplate);
+
+        var orderInputClass = codeModel.FindChildByName<CodeClass>("OrderInput");
+        Assert.NotNull(orderInputClass);
+        var orderSizeProperty = orderInputClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(orderSizeProperty);
+        Assert.Equal("The size to order.", orderSizeProperty.Documentation.DescriptionTemplate);
+        var orderFileProperty = orderInputClass.FindChildByName<CodeProperty>("file", false);
+        Assert.NotNull(orderFileProperty);
+        Assert.Equal("The file to upload.", orderFileProperty.Documentation.DescriptionTemplate);
+
+        var invoiceClass = codeModel.FindChildByName<CodeClass>("Invoice");
+        Assert.NotNull(invoiceClass);
+        var invoiceSizeProperty = invoiceClass.FindChildByName<CodeProperty>("size", false);
+        Assert.NotNull(invoiceSizeProperty);
+        Assert.Equal("The size billed on the invoice.", invoiceSizeProperty.Documentation.DescriptionTemplate);
+        var invoiceFileProperty = invoiceClass.FindChildByName<CodeProperty>("file", false);
+        Assert.NotNull(invoiceFileProperty);
+        Assert.Equal("The file attached to the invoice.", invoiceFileProperty.Documentation.DescriptionTemplate);
+    }
+    [Fact]
     public async Task CleanupSymbolNameDoesNotCauseNameConflictsAsync()
     {
         var tempFilePath = Path.GetTempFileName();

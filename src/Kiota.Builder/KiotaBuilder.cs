@@ -1990,7 +1990,7 @@ public partial class KiotaBuilder
         };
         if (codeDeclaration is not CodeClass currentClass) throw new InvalidOperationException("Inheritance is only supported for classes");
         if (!currentClass.Documentation.DescriptionAvailable &&
-            new string[] { GetModelClassDescription(schema) }
+            new string[] { GetSchemaDescription(schema) }
                         .Union(schema.AllOf?
                                     .OfType<OpenApiSchema>()
                                     .Select(static x => x.Description) ?? [])
@@ -2434,7 +2434,7 @@ public partial class KiotaBuilder
     {
         if (schema.IsEnum())
         {
-            var schemaDescription = schema.Description.CleanupDescription();
+            var schemaDescription = GetSchemaDescription(schema).CleanupDescription();
             OpenApiEnumFlagsExtension? enumFlagsExtension = null;
             if (schema.Extensions is not null && schema.Extensions.TryGetValue(OpenApiEnumFlagsExtension.Name, out var rawExtension) &&
                 rawExtension is OpenApiEnumFlagsExtension flagsExtension)
@@ -2495,14 +2495,14 @@ public partial class KiotaBuilder
         }
         return currentNamespace;
     }
-    private static string GetModelClassDescription(IOpenApiSchema schema)
+    private static string GetSchemaDescription(IOpenApiSchema schema)
     {
-        // The class description must be derived from the schema definition, never from a $ref site's
+        // The schema description must be derived from the target definition, never from a $ref site's
         // own (sibling) description. A reference object's Description overrides the target's, and since
-        // the same component can be referenced from multiple properties with different descriptions
-        // (built by parallel tasks), using it makes generation non-deterministic (see issue #7927).
+        // the same component can be referenced from multiple sites with different descriptions
+        // (built by parallel tasks), using it makes generation non-deterministic (see issues #7927 and #8788).
         // The reference-level description is only relevant to the property, which is handled in CreateProperty.
-        var descriptionSource = schema is OpenApiSchemaReference schemaReference ? schemaReference.Target : schema;
+        var descriptionSource = schema is OpenApiSchemaReference schemaReference ? schemaReference.RecursiveTarget ?? schemaReference.Target : schema;
         if (descriptionSource is null)
             return string.Empty;
         return (string.IsNullOrEmpty(descriptionSource.Description) ?
@@ -2525,7 +2525,7 @@ public partial class KiotaBuilder
             {
                 DocumentationLabel = schema.ExternalDocs?.Description ?? string.Empty,
                 DocumentationLink = schema.ExternalDocs?.Url,
-                DescriptionTemplate = GetModelClassDescription(schema).CleanupDescription(),
+                DescriptionTemplate = GetSchemaDescription(schema).CleanupDescription(),
             },
             Deprecation = schema.GetDeprecationInformation(),
         };
