@@ -8774,6 +8774,7 @@ components:
     {
         // Regression test for https://github.com/microsoft/kiota/issues/8788
         var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
         await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
 info:
   title: Repro
@@ -8844,6 +8845,7 @@ components:
     {
         // Regression test for https://github.com/microsoft/kiota/issues/8788
         var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
         await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
 info:
   title: Repro
@@ -8914,6 +8916,7 @@ components:
     public async Task ModelClassAndEnumDescriptionsUseRecursiveTargetForChainedReferencesAsync()
     {
         var tempFilePath = Path.GetTempFileName();
+        _tempFiles.Add(tempFilePath);
         await using var fs = await GetDocumentStreamAsync(@"openapi: 3.1.1
 info:
   title: Chained ref repro
