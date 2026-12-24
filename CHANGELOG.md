@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed newline encoding in `.http` URLs.
 - Go: omit enum defaults that do not match a declared enum option, while preserving valid default initialization.
+- Fixed non-deterministic enum descriptions when the same enum is referenced from multiple places with different descriptions. The description now always comes from the enum definition. Fixes [#8788](https://github.com/microsoft/kiota/issues/8788).
 
 ## [1.40.0] - 2026-12-16
 
