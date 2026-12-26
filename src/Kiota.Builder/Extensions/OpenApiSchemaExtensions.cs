@@ -76,6 +76,49 @@ public static class OpenApiSchemaExtensions
     {
         return schema is { Type: JsonSchemaType.Object or (JsonSchemaType.Object | JsonSchemaType.Null) };
     }
+    internal static bool IsEmptyObjectReference(this IOpenApiSchema? schema)
+    {
+        // OpenAPI 3.1 allows properties and constraints next to $ref. The reference exposes these along with its target's keywords.
+        return schema is OpenApiSchemaReference { Target: OpenApiSchema { Type: JsonSchemaType.Object }, Type: JsonSchemaType.Object } reference &&
+            reference.AllOf is not { Count: > 0 } && HasNoOwnObjectShape(reference);
+    }
+    private static bool HasNoOwnObjectShape(IOpenApiSchema schema)
+    {
+        if (schema.HasAnyProperty())
+            return false;
+        // OpenAPI.NET exposes these 3.1 keywords only on the concrete schema and reference types.
+        if (schema is not OpenApiSchema { If: null, Then: null, Else: null, UnevaluatedPropertiesSchema: null, PropertyNames: null, DependentSchemas: not { Count: > 0 } } &&
+            schema is not OpenApiSchemaReference { If: null, Then: null, Else: null, UnevaluatedPropertiesSchema: null, PropertyNames: null, DependentSchemas: not { Count: > 0 } })
+            return false;
+        return schema.Items is null && schema.Enum is not { Count: > 0 } &&
+            string.IsNullOrEmpty(schema.Format) && string.IsNullOrEmpty(schema.DynamicRef) && string.IsNullOrEmpty(schema.DynamicAnchor) &&
+            schema.Discriminator is null && schema.Const is null &&
+            schema.AnyOf is not { Count: > 0 } && schema.OneOf is not { Count: > 0 } &&
+            schema.Not is null &&
+            schema.Required is not { Count: > 0 } && schema.MinProperties is null && schema.MaxProperties is null &&
+            schema.AdditionalPropertiesAllowed && schema.AdditionalProperties is null &&
+            schema.UnevaluatedProperties && schema.PatternProperties is not { Count: > 0 } &&
+            schema.DependentRequired is not { Count: > 0 };
+    }
+    internal static OpenApiSchemaReference? GetEmptyBaseToSkip(this IOpenApiSchema schema, IList<IOpenApiSchema>? flattenedAllOfs = null)
+    {
+        var members = flattenedAllOfs ?? schema.AllOf;
+        // Properties next to a 3.1 reference can supplement the component's inline member.
+        var component = schema is OpenApiSchemaReference { Target: { } target } ? target : schema;
+        var parent = (component.HasAnyProperty(), members) switch
+        {
+            (_, [OpenApiSchemaReference reference]) => reference,
+            (false, [OpenApiSchemaReference reference, OpenApiSchema { Properties.Count: > 0 }]) => reference,
+            (false, [OpenApiSchema { Properties.Count: > 0 }, OpenApiSchemaReference reference]) => reference,
+            _ => null,
+        };
+        if (!parent.IsEmptyObjectReference())
+            return null;
+        // An OpenAPI 3.1 reference can supply properties absent from the component in the inheritance index.
+        if (!schema.HasAnyProperty() && members is [_])
+            return (schema.Type is null or JsonSchemaType.Object) && HasNoOwnObjectShape(schema) ? parent : null;
+        return parent;
+    }
     internal static bool IsNullOnly(this IOpenApiSchema? schema)
     {
         return schema is not null &&
@@ -436,8 +479,10 @@ public static class OpenApiSchemaExtensions
             if (schema.IsInherited())
             {
                 // ensure we're in an inheritance context and get the discriminator from the parent when available
-                // First check inline schemas
-                if (schema.AllOf?.OfType<OpenApiSchema>().FirstOrDefault(allOfEvaluatorForMappings) is { } allOfEntry)
+                // An empty base and the inline discriminator can share a single wrapper.
+                var members = schema.AllOf is [OpenApiSchema wrapper] && !allOfEvaluatorForMappings(wrapper) && wrapper.GetEmptyBaseToSkip() is not null
+                    ? wrapper.AllOf : schema.AllOf;
+                if (members?.OfType<OpenApiSchema>().FirstOrDefault(allOfEvaluatorForMappings) is { } allOfEntry)
                     return GetDiscriminatorMappings(allOfEntry, inheritanceIndex, lookupKeyInParentMapping);
                 // When looking up the key for a specific schema in its parent's mapping (e.g. a oneOf member),
                 // resolve $ref allOf entries and return only the entry that maps to the current schema.
