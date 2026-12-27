@@ -296,7 +296,7 @@ internal static class TokenCacheSecurity
                 FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
             if ((rule.FileSystemRights & prohibited) != 0)
             {
-                string details = $"AccessRule for identity \"{rule.IdentityReference.Value}\" with AccessControlType=\"{rule.AccessControlType}\" grants FileSystemRights=\"{rule.FileSystemRights}\", which contains prohibited rights \"{prohibited}\".";
+                string details = $"AccessRule for identity \"{rule.IdentityReference.Value}\" with AccessControlType=\"{rule.AccessControlType}\" grants FileSystemRights=\"{rule.FileSystemRights}\", which contains prohibited rights \"{rule.FileSystemRights & prohibited}\".";
                 throw UnsafeStorage(path, details);
             }
         }
