@@ -195,6 +195,121 @@ public sealed class TypeScriptLanguageRefinerTests : IDisposable
         Assert.Contains(apiErrorClassName, declaration.Implements.Select(static x => x.Name), StringComparer.OrdinalIgnoreCase);
     }
     [Fact]
+    public async Task AliasesExternalApiErrorUsingWhenModelNamedApiErrorAsync()
+    {
+        var generationConfiguration = new GenerationConfiguration { Language = GenerationLanguage.TypeScript };
+        var model = TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, root, "ApiError");
+        model.IsErrorDefinition = true;
+        TestHelper.AddSerializationPropertiesToModelClass(model);
+
+        await ILanguageRefiner.RefineAsync(generationConfiguration, root, cancellationToken: TestContext.Current.CancellationToken);
+
+        var modelsNS = root.FindNamespaceByName(generationConfiguration.ModelsNamespaceName);
+        Assert.NotNull(modelsNS);
+        var modelCodeFile = modelsNS.FindChildByName<CodeFile>(IndexFileName, false);
+        Assert.NotNull(modelCodeFile);
+        var modelInterface = modelCodeFile.Interfaces.First(x => x.Name.EqualsIgnoreCase("ApiError"));
+        var apiErrorUsing = modelInterface.Usings.First(static x => x.IsExternal && x.Name.EqualsIgnoreCase("ApiError"));
+
+        Assert.False(string.IsNullOrEmpty(apiErrorUsing.Alias));
+        Assert.NotEqual("ApiError", apiErrorUsing.Alias, StringComparer.OrdinalIgnoreCase);
+        var apiErrorImplement = modelInterface.StartBlock.Implements.First(static x => x.Name.EqualsIgnoreCase("ApiError") && x.TypeDefinition is null);
+        Assert.True(apiErrorImplement.IsExternal);
+    }
+    [Fact]
+    public async Task AliasesExternalApiErrorUsingWhenSiblingModelNamedApiErrorAsync()
+    {
+        var generationConfiguration = new GenerationConfiguration { Language = GenerationLanguage.TypeScript };
+        var apiErrorModel = TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, root, "ApiError");
+        apiErrorModel.IsErrorDefinition = false;
+        var problemErrorModel = TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, root, "ProblemError");
+        problemErrorModel.IsErrorDefinition = true;
+        var serverErrorModel = TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, root, "ServerError");
+        serverErrorModel.IsErrorDefinition = true;
+
+        await ILanguageRefiner.RefineAsync(generationConfiguration, root, cancellationToken: TestContext.Current.CancellationToken);
+
+        var modelsNS = root.FindNamespaceByName(generationConfiguration.ModelsNamespaceName);
+        Assert.NotNull(modelsNS);
+        var modelCodeFile = modelsNS.FindChildByName<CodeFile>(IndexFileName, false);
+        Assert.NotNull(modelCodeFile);
+
+        var problemInterface = modelCodeFile.Interfaces.First(x => x.Name.EqualsIgnoreCase("ProblemError"));
+        var serverInterface = modelCodeFile.Interfaces.First(x => x.Name.EqualsIgnoreCase("ServerError"));
+        var problemUsing = problemInterface.Usings.First(static x => x.IsExternal && x.Name.EqualsIgnoreCase("ApiError"));
+        var serverUsing = serverInterface.Usings.First(static x => x.IsExternal && x.Name.EqualsIgnoreCase("ApiError"));
+
+        Assert.False(string.IsNullOrEmpty(problemUsing.Alias));
+        Assert.Equal(problemUsing.Alias, serverUsing.Alias);
+        Assert.Contains(modelCodeFile.Interfaces, x => x.Name.EqualsIgnoreCase("ApiError"));
+    }
+    [Fact]
+    public async Task AliasesExternalApiErrorUsingDeterministicallyWhenInitialAliasOccupiedAsync()
+    {
+        var generationConfiguration = new GenerationConfiguration { Language = GenerationLanguage.TypeScript };
+        var occupiedAlias = ("@microsoft/kiota-abstractionsApiError").GetNamespaceImportSymbol().ToFirstCharacterUpperCase();
+        var occupiedFallbackAlias = $"{occupiedAlias}1";
+
+        async Task<string> RefineAndGetAliasAsync()
+        {
+            var localRoot = CodeNamespace.InitRootNamespace();
+            var apiErrorModel = TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, localRoot, "ApiError");
+            apiErrorModel.IsErrorDefinition = true;
+            TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, localRoot, occupiedAlias);
+            TestHelper.CreateModelClassInModelsNamespace(generationConfiguration, localRoot, occupiedFallbackAlias);
+
+            await ILanguageRefiner.RefineAsync(generationConfiguration, localRoot, cancellationToken: TestContext.Current.CancellationToken);
+
+            var modelsNS = localRoot.FindNamespaceByName(generationConfiguration.ModelsNamespaceName);
+            Assert.NotNull(modelsNS);
+            var modelCodeFile = modelsNS.FindChildByName<CodeFile>(IndexFileName, false);
+            Assert.NotNull(modelCodeFile);
+            var modelInterface = modelCodeFile.Interfaces.First(x => x.Name.EqualsIgnoreCase("ApiError"));
+            return modelInterface.Usings.First(static x => x.IsExternal && x.Name.EqualsIgnoreCase("ApiError")).Alias;
+        }
+
+        var firstAlias = await RefineAndGetAliasAsync();
+        var secondAlias = await RefineAndGetAliasAsync();
+
+        Assert.False(string.IsNullOrEmpty(firstAlias));
+        Assert.Equal(firstAlias, secondAlias);
+        Assert.NotEqual("ApiError", firstAlias, StringComparer.OrdinalIgnoreCase);
+        Assert.NotEqual(occupiedAlias, firstAlias, StringComparer.OrdinalIgnoreCase);
+        Assert.NotEqual(occupiedFallbackAlias, firstAlias, StringComparer.OrdinalIgnoreCase);
+    }
+    [Fact]
+    public async Task AliasesExternalApiErrorUsingWhenCrossNamespaceInternalApiErrorImportedAsync()
+    {
+        var generationConfiguration = new GenerationConfiguration { Language = GenerationLanguage.TypeScript };
+        var modelsNS = root.FindNamespaceByName(generationConfiguration.ModelsNamespaceName) ?? root.AddNamespace(generationConfiguration.ModelsNamespaceName);
+        var submodelsNS = modelsNS.AddNamespace($"{generationConfiguration.ModelsNamespaceName}.submodels");
+        var internalApiError = TestHelper.CreateModelClass(submodelsNS, "ApiError");
+        var problemError = TestHelper.CreateModelClass(modelsNS, "ProblemError");
+        problemError.IsErrorDefinition = true;
+        problemError.AddProperty(new CodeProperty
+        {
+            Name = "innerError",
+            Kind = CodePropertyKind.Custom,
+            Type = new CodeType { Name = internalApiError.Name, TypeDefinition = internalApiError },
+        });
+        problemError.AddUsing(new CodeUsing
+        {
+            Name = submodelsNS.Name,
+            Declaration = new CodeType { Name = internalApiError.Name, TypeDefinition = internalApiError },
+        });
+
+        await ILanguageRefiner.RefineAsync(generationConfiguration, root, cancellationToken: TestContext.Current.CancellationToken);
+
+        var modelCodeFile = modelsNS.FindChildByName<CodeFile>(IndexFileName, false);
+        Assert.NotNull(modelCodeFile);
+        var problemInterface = modelCodeFile.Interfaces.First(x => x.Name.EqualsIgnoreCase("ProblemError"));
+        var externalApiErrorUsing = problemInterface.Usings.First(static x => x.IsExternal && x.Name.EqualsIgnoreCase("ApiError"));
+        var internalApiErrorUsing = problemInterface.Usings.First(static x => !x.IsExternal && x.Declaration?.Name.EqualsIgnoreCase("ApiError") == true);
+
+        Assert.False(string.IsNullOrEmpty(externalApiErrorUsing.Alias));
+        Assert.True(string.IsNullOrEmpty(internalApiErrorUsing.Alias));
+    }
+    [Fact]
     public async Task InlineParentOnErrorClassesWhichAlreadyInheritAsync()
     {
         var model = root.AddClass(new CodeClass
