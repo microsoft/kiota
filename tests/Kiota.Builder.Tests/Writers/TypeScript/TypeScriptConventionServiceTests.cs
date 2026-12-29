@@ -243,6 +243,78 @@ public class TypeScriptConventionServiceTests
     }
 
     [Fact]
+    public void GetTypescriptTypeString_ReturnsAlias_WhenExternalApiErrorAndUsingAreExternal()
+    {
+        var root = CodeNamespace.InitRootNamespace();
+        var modelsNS = root.AddNamespace("models");
+        var modelInterface = new CodeInterface
+        {
+            Name = "ApiError",
+            Kind = CodeInterfaceKind.Model,
+            OriginalClass = new CodeClass { Name = "ApiError" },
+        };
+        modelInterface.AddUsing(new CodeUsing
+        {
+            Name = "ApiError",
+            Alias = "KiotaApiError",
+            IsErasable = true,
+            Declaration = new CodeType { Name = "@microsoft/kiota-abstractions", IsExternal = true },
+        });
+        modelsNS.TryAddCodeFile("index", modelInterface);
+
+        var externalApiError = new CodeType { Name = "ApiError", IsExternal = true };
+        var localApiError = new CodeType { Name = "ApiError", TypeDefinition = modelInterface };
+
+        Assert.Equal("KiotaApiError", TypeScriptConventionService.GetTypescriptTypeString(externalApiError, modelInterface.StartBlock, false));
+        Assert.Equal("ApiError", TypeScriptConventionService.GetTypescriptTypeString(localApiError, modelInterface.StartBlock, false));
+    }
+
+    [Fact]
+    public void GetTypescriptTypeString_IgnoresExternalAlias_WhenUsingIsFromDifferentPackage()
+    {
+        var root = CodeNamespace.InitRootNamespace();
+        var modelsNS = root.AddNamespace("models");
+        var modelInterface = new CodeInterface
+        {
+            Name = "ApiError",
+            Kind = CodeInterfaceKind.Model,
+            OriginalClass = new CodeClass { Name = "ApiError" },
+        };
+        modelInterface.AddUsing(new CodeUsing
+        {
+            Name = "ApiError",
+            Alias = "OtherPackageApiError",
+            IsErasable = true,
+            Declaration = new CodeType { Name = "other-package", IsExternal = true },
+        });
+        modelsNS.TryAddCodeFile("index", modelInterface);
+
+        var externalApiError = new CodeType { Name = "ApiError", IsExternal = true };
+
+        Assert.Equal("ApiError", TypeScriptConventionService.GetTypescriptTypeString(externalApiError, modelInterface.StartBlock, false));
+    }
+
+    [Fact]
+    public void GetTypescriptTypeString_DoesNotThrow_ForDetachedElementWithUnresolvedType()
+    {
+        var primitiveType = new CodeType { Name = "string" };
+        var detachedProperty = new CodeProperty { Name = "count", Type = primitiveType };
+        var unrelatedExternalType = new CodeType { Name = "Parsable", IsExternal = true };
+        var externalApiError = new CodeType { Name = "ApiError", IsExternal = true };
+        var detachedParentChain = new CodeProperty
+        {
+            Name = "nested",
+            Type = externalApiError,
+            Parent = new CodeType { Name = "wrapper" },
+        };
+
+        Assert.Equal("string", TypeScriptConventionService.GetTypescriptTypeString(primitiveType, detachedProperty, false));
+        Assert.Equal("Parsable", TypeScriptConventionService.GetTypescriptTypeString(unrelatedExternalType, detachedProperty, false));
+        Assert.Equal("ApiError", TypeScriptConventionService.GetTypescriptTypeString(externalApiError, detachedProperty, false));
+        Assert.Equal("ApiError", TypeScriptConventionService.GetTypescriptTypeString(externalApiError, detachedParentChain, false));
+    }
+
+    [Fact]
     public void GetTypescriptTypeString_IgnoresTheUsing_WhenItCarriesNoAlias()
     {
         var (targetElement, targetType) = BuildCodeFileWithUsing(string.Empty);

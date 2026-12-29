@@ -45,6 +45,26 @@ public class CodeUsingWriterTests
         Assert.Contains("import { Bar as baz } from", result);
     }
     [Fact]
+    public void WritesAliasedExternalTypeSymbol()
+    {
+        var usingWriter = new CodeUsingWriter("foo");
+        var us = new CodeUsing
+        {
+            Name = "ApiError",
+            Alias = "KiotaApiError",
+            IsErasable = true,
+            Declaration = new CodeType
+            {
+                Name = "@microsoft/kiota-abstractions",
+                IsExternal = true,
+            },
+        };
+        usingWriter.WriteCodeElement(new CodeUsing[] { us }, root, writer);
+        var result = tw.ToString();
+        Assert.Contains("// @ts-ignore", result);
+        Assert.Contains("import { type ApiError as KiotaApiError } from '@microsoft/kiota-abstractions';", result);
+    }
+    [Fact]
     public void DoesntAliasRegularSymbols()
     {
         var usingWriter = new CodeUsingWriter("foo");

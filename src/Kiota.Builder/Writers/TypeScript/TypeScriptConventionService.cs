@@ -195,12 +195,26 @@ public class TypeScriptConventionService : CommonLanguageConventionService
 
     private static string GetTypeAlias(CodeType targetType, CodeElement targetElement)
     {
-        if (targetType.TypeDefinition is null)
+        var isExternalApiError = targetType.TypeDefinition is null &&
+            targetType.IsExternal &&
+            ApiErrorTypeName.Equals(targetType.Name, StringComparison.OrdinalIgnoreCase);
+        if (targetType.TypeDefinition is null && !isExternalApiError)
             return string.Empty;
-        var block = targetElement.GetImmediateParentOfType<IBlock>();
+        var block = isExternalApiError
+            ? FindEnclosingBlock(targetElement)
+            : targetElement.GetImmediateParentOfType<IBlock>();
         if (block is null)
             return string.Empty;
         var usings = usingsByBlock.GetValue(block, static b => GatherUsings(b));
+        if (isExternalApiError)
+        {
+            foreach (var codeUsing in usings)
+            {
+                if (IsAbstractionsApiErrorUsing(codeUsing) && !string.IsNullOrEmpty(codeUsing.Alias))
+                    return codeUsing.Alias;
+            }
+            return string.Empty;
+        }
         foreach (var codeUsing in usings)
         {
             if (!codeUsing.IsExternal &&
@@ -210,6 +224,16 @@ public class TypeScriptConventionService : CommonLanguageConventionService
                 return codeUsing.Alias;
         }
         return string.Empty;
+    }
+
+    private static IBlock? FindEnclosingBlock(CodeElement targetElement)
+    {
+        for (CodeElement? current = targetElement; current is not null; current = current.Parent)
+        {
+            if (current is IBlock block)
+                return block;
+        }
+        return null;
     }
 
     private static CodeUsing[] GatherUsings(IBlock block)

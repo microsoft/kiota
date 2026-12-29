@@ -95,8 +95,8 @@ public class TypeScriptRefiner : CommonLanguageRefiner, ILanguageRefiner
             cancellationToken.ThrowIfCancellationRequested();
             AddParentClassToErrorClasses(
                 generatedCode,
-                "ApiError",
-                "@microsoft/kiota-abstractions",
+                ApiErrorTypeName,
+                AbstractionsPackageName,
                 false,
                 true,
                 true
@@ -275,6 +275,8 @@ public class TypeScriptRefiner : CommonLanguageRefiner, ILanguageRefiner
                                               ?.Name.ToFirstCharacterUpperCase())
                         .GetNamespaceImportSymbol()
                         .ToFirstCharacterUpperCase();
+
+            AliasCollidingExternalApiErrorUsings(codeFile, enumeratedUsings);
         }
 
         CrawlTree(currentElement, AddAliasToCodeFileUsings);
@@ -743,6 +745,56 @@ public class TypeScriptRefiner : CommonLanguageRefiner, ILanguageRefiner
                                 .GetNamespaceImportSymbol()
                                 .ToFirstCharacterUpperCase();
     }
+    internal static bool IsAbstractionsApiErrorUsing(CodeUsing codeUsing) =>
+        codeUsing.IsExternal &&
+        AbstractionsPackageName.Equals(codeUsing.Declaration?.Name, StringComparison.Ordinal) &&
+        ApiErrorTypeName.Equals(codeUsing.Name, StringComparison.OrdinalIgnoreCase);
+    private static bool IsUnaliasedInternalApiErrorUsing(CodeUsing codeUsing) =>
+        !codeUsing.IsExternal &&
+        string.IsNullOrEmpty(codeUsing.Alias) &&
+        codeUsing.Declaration?.TypeDefinition is not CodeFunction &&
+        ApiErrorTypeName.Equals(
+            codeUsing.Declaration?.TypeDefinition?.Name ?? codeUsing.Declaration?.Name ?? codeUsing.Name,
+            StringComparison.OrdinalIgnoreCase);
+    private static void AliasCollidingExternalApiErrorUsings(CodeFile codeFile, CodeUsing[] enumeratedUsings)
+    {
+        if (!Array.Exists(enumeratedUsings, IsAbstractionsApiErrorUsing))
+            return;
+        var hasLocalApiErrorDeclaration = codeFile.GetChildElements(true)
+            .Any(static x => ApiErrorTypeName.Equals(x.Name, StringComparison.OrdinalIgnoreCase));
+        var hasUnaliasedInternalApiErrorImport = Array.Exists(enumeratedUsings, IsUnaliasedInternalApiErrorUsing);
+        if (!hasLocalApiErrorDeclaration && !hasUnaliasedInternalApiErrorImport)
+            return;
+
+        var collidingApiErrorUsings = Array.FindAll(enumeratedUsings, IsAbstractionsApiErrorUsing);
+        var collidingSet = new HashSet<CodeUsing>(collidingApiErrorUsings);
+        var occupiedNames = codeFile.GetChildElements(true)
+            .Select(static x => x.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var codeUsing in enumeratedUsings)
+        {
+            if (collidingSet.Contains(codeUsing))
+                continue;
+            if (!string.IsNullOrEmpty(codeUsing.Alias))
+                occupiedNames.Add(codeUsing.Alias);
+            else if (codeUsing.IsExternal && !string.IsNullOrEmpty(codeUsing.Name))
+                occupiedNames.Add(codeUsing.Name);
+            else if (!codeUsing.IsExternal &&
+                     (codeUsing.Declaration?.TypeDefinition?.Name ?? codeUsing.Declaration?.Name) is { Length: > 0 } importedName)
+                occupiedNames.Add(importedName);
+        }
+
+        var baseAlias = (AbstractionsPackageName + ApiErrorTypeName)
+            .GetNamespaceImportSymbol()
+            .ToFirstCharacterUpperCase();
+        var alias = baseAlias;
+        var suffix = 1;
+        while (occupiedNames.Contains(alias))
+            alias = $"{baseAlias}{suffix++}";
+
+        foreach (var usingElement in collidingApiErrorUsings)
+            usingElement.Alias = alias;
+    }
     private static bool HasMultipleDeclarationNamespaces(IEnumerable<CodeUsing> usings)
     {
         var hasFirstNamespace = false;
@@ -783,7 +835,8 @@ public class TypeScriptRefiner : CommonLanguageRefiner, ILanguageRefiner
         }
         CrawlTree(currentElement, AliasUsingsWithSameSymbol);
     }
-    private const string AbstractionsPackageName = "@microsoft/kiota-abstractions";
+    internal const string AbstractionsPackageName = "@microsoft/kiota-abstractions";
+    internal const string ApiErrorTypeName = "ApiError";
     // A helper method to check if a parameter is a multipart body
     private static bool IsMultipartBody(CodeParameter p) =>
         p.IsOfKind(CodeParameterKind.RequestBody) &&
@@ -1326,6 +1379,7 @@ public class TypeScriptRefiner : CommonLanguageRefiner, ILanguageRefiner
             {
                 Name = impl.Name,
                 TypeDefinition = impl.TypeDefinition,
+                IsExternal = impl.IsExternal,
             });
 
             modelInterface.AddUsing(modelClass.Usings.First(x => x.Name.Equals(impl.Name, StringComparison.Ordinal)));
